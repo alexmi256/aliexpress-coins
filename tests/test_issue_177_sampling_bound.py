@@ -20,6 +20,7 @@ from aliexpress_coins.control.popups import PopupCorpus, load_popup_corpus
 from aliexpress_coins.runner import engine
 from aliexpress_coins.runner.engine import EngineResult, RunContext
 from aliexpress_coins.runner.report import RunStatus
+from aliexpress_coins.runner.state import NightOutcome
 from aliexpress_coins.tasks.catalogue import TaskCatalogue
 from aliexpress_coins.tasks.discovery import RosterEntry
 from tests.test_issue_149_rotation import _observation, _ScriptedObserver
@@ -139,17 +140,26 @@ def test_a_rotation_longer_than_the_old_bound_keeps_sampling_until_coverage(
     assert report.status is RunStatus.COMPLETED
 
 
+@pytest.mark.parametrize(
+    ('denied_titles', 'last_growth'),
+    [
+        (('Merge Boss', 'Shelf Shuffle', 'GoGo Match'), 1),
+        (('Merge Boss', 'Shelf Shuffle', 'Play & Earn'), 0),
+    ],
+)
 @pytest.mark.slow
-def test_hitting_the_total_ceiling_mid_growth_is_its_own_night_outcome(
+def test_hitting_the_total_ceiling_before_stability_is_its_own_night_outcome(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    denied_titles: tuple[str, ...],
+    last_growth: int,
 ) -> None:
-    # Make the absolute backstop the binding limit, then feed a union that adds
-    # a new family on every sample while the required family stays unseen.
+    # Make the absolute backstop the binding limit while the required family
+    # stays unseen. The second case repeats a family on the final sample, so the
+    # ceiling lands before stability is proven rather than on a growth sample.
     monkeypatch.setattr(engine, 'MAX_COVERAGE_SAMPLES', 4)
     catalogue = _families(3)
     initial, initial_frame = _roster(catalogue, ('Play & Earn',))
-    denied_titles = ('Merge Boss', 'Shelf Shuffle', 'GoGo Match')
     observations = [
         _observation(index, _roster(catalogue, (title,))[0]) for index, title in enumerate(denied_titles, start=2)
     ]
@@ -172,11 +182,14 @@ def test_hitting_the_total_ceiling_mid_growth_is_its_own_night_outcome(
     assert rotation['sample_bound'] == 4
     assert rotation['stopping_reason'] == 'total_sample_bound'
     assert rotation['growing_at_bound'] is True
-    assert rotation['growth'][-1] > 0
+    assert rotation['growth'][-1] == last_growth
     assert report.night is not None
     assert report.night['outcome'] == 'sample_bound_mid_growth'
     assert report.night['outcome'] != 'incomplete_roster'
-    assert context.state.snapshot().completed_night is False
+    snapshot = context.state.snapshot()
+    assert snapshot.completed_night is False
+    assert snapshot.last_night is not None
+    assert snapshot.last_night.outcome is NightOutcome.SAMPLE_BOUND_MID_GROWTH
     line = next(
         line
         for line in report.summary_path.read_text(encoding='utf-8').splitlines()

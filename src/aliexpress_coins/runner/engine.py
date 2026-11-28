@@ -381,7 +381,6 @@ class _CoverageTracker:
     seen_keys: set[str] = field(default_factory=set)
     last_readable: bool = False
     last_incomplete: bool = False
-    last_added: bool = False
     any_unreadable: bool = False
     stop_reason: str = 'not_started'
 
@@ -418,7 +417,6 @@ class _CoverageTracker:
                 self.first_seen[identity] = self.samples
         self.sample_families.append(tuple(sorted(sample)))
         added = len(self.first_seen) > before
-        self.last_added = added
         self.growth.append(len(self.first_seen) - before)
         if unreadable:
             self.stable_samples = 0
@@ -432,7 +430,6 @@ class _CoverageTracker:
         self.attempts += 1
         self.last_readable = False
         self.last_incomplete = True
-        self.last_added = False
         self.any_unreadable = True
         self.stable_samples = 0
 
@@ -453,8 +450,12 @@ class _CoverageTracker:
         return not (self.stable_samples >= COVERAGE_STALE_SAMPLES and self.samples >= MIN_COVERAGE_SAMPLES)
 
     def bound_hit_mid_growth(self, required: Collection[str]) -> bool:
-        """Whether the total-sample backstop stopped a union that was still growing (#177)."""
-        return self.stop_reason == 'total_sample_bound' and self.last_added and not self.reached(required)
+        """Whether the total-sample backstop stopped before coverage or stability (#177)."""
+        return (
+            self.stop_reason == 'total_sample_bound'
+            and not self.reached(required)
+            and self.stable_samples < COVERAGE_STALE_SAMPLES
+        )
 
     def finish(self, required: Collection[str]) -> None:
         """Name why sampling stopped, without claiming a bound the union disproves."""
