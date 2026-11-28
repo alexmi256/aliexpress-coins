@@ -511,6 +511,10 @@ class Roster:
     """Whether the readable union covered every claimable family or legitimately settled one."""
     unread_families: tuple[str, ...] = ()
     """Catalogue families still claimable today that no read of this night showed."""
+    no_more_rounds_families: tuple[str, ...] = ()
+    """Families with a completion today that a complete sheet stopped offering (#181)."""
+    offered_unclaimed_families: tuple[str, ...] = ()
+    """Families the latest sheet still offered with a live action that was not claimed (#181)."""
     not_offered_families: tuple[FamilyEvidence, ...] = ()
     """Families absent for the configured threshold: dormant, not an incomplete read."""
     dormant_families: tuple[FamilyEvidence, ...] = ()
@@ -544,6 +548,8 @@ class Roster:
             tuple(tuple(families) for families in self.rotation_sample_families),
         )
         object.__setattr__(self, 'unread_families', tuple(self.unread_families))
+        object.__setattr__(self, 'no_more_rounds_families', tuple(self.no_more_rounds_families))
+        object.__setattr__(self, 'offered_unclaimed_families', tuple(self.offered_unclaimed_families))
         object.__setattr__(self, 'not_offered_families', tuple(self.not_offered_families))
         object.__setattr__(self, 'dormant_families', tuple(self.dormant_families))
         object.__setattr__(self, 'already_claimed_families', tuple(self.already_claimed_families))
@@ -625,6 +631,27 @@ class Roster:
     def titles(self) -> tuple[str, ...]:
         """The row titles in reading order."""
         return tuple(entry.title for entry in self.entries)
+
+    @property
+    def enumeration_complete(self) -> bool:
+        """Whether the boost sheet was read to its last row without a bad card (#181).
+
+        This is the read's own proof, not the night's: rotation coverage and the
+        day state are separate questions. An unreadable row, an unassigned GO,
+        a lost surface, the scroll bound, or the empty-list load fault all mean
+        the union is not a complete enumeration and absence proves nothing.
+        """
+        return (
+            self.surface_variant is Surface.BOOST_PAGE
+            and self.unreadable_count == 0
+            and self.card_structure_failures == 0
+            and self.unassigned_action_count == 0
+            and not self.scroll_limit_reached
+            and not self.scroll_surface_lost
+            and not self.scroll_surface_unconfirmed
+            and not self.day_refresh_blocked
+            and all(failure.recovered for failure in self.split_failures)
+        )
 
     @property
     def incomplete(self) -> bool:
@@ -758,6 +785,13 @@ class Roster:
                 'stable': self.rotation_stable,
                 'confirmed': self.rotation_confirmed,
                 'unread_families': list(self.unread_families),
+                'no_more_rounds_families': list(self.no_more_rounds_families),
+                'offered_unclaimed_families': list(self.offered_unclaimed_families),
+                'family_states': {
+                    'offered_unclaimed': list(self.offered_unclaimed_families),
+                    'no_more_rounds': list(self.no_more_rounds_families),
+                    'never_seen': list(self.unread_families),
+                },
                 'not_offered': [family.as_dict() for family in self.not_offered_families],
                 'not_offered_families': [family.key for family in self.not_offered_families],
                 'dormant_families': [family.as_dict() for family in self.dormant_families],

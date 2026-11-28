@@ -508,8 +508,14 @@ bounded by `AECOINS_MAX_PASSES`; it is reported as `budget` with the sample coun
 complete. A catalogue family that no read saw is first treated as **unread**: its absence is
 unknown rotation, not proof the app offered nothing, so it keeps `completed_night` false. A family
 already completed to today's daily limit is a carve-out — it was claimed earlier today, so its
-absence is expected; the report names it as already claimed rather than unseen. The other carve-out
-is dormancy (#161): after `AECOINS_FAMILY_DORMANCY_DAYS` (default 7, startup floor 3) consecutive
+absence is expected; the report names it as already claimed rather than unseen. A repeatable family
+that completed a round today but is absent from a complete, bottomed-out enumeration is also settled:
+the report names it as `no_more_rounds_families` (no more rounds offered today) rather than unseen,
+because the day's limit is what the sheet actually offered. A partial read — lost scroll, unreadable
+card, cap reached — proves nothing and keeps that family unread. A family the sheet still offered with
+a live `GO` that the walk did not claim is `offered_unclaimed_families`, a real failure distinct from
+both. The other carve-out is dormancy (#161): after `AECOINS_FAMILY_DORMANCY_DAYS` (default 7,
+startup floor 3) consecutive
 complete days with no sighting, the family is named as `not_offered` with its streak and sample
 count, and stops blocking completion. The daily read still catches a return, and a dormant family
 gets one explicit extra sample every `AECOINS_FAMILY_RETRY_DAYS` (default 7); a sighting clears the

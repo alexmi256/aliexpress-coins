@@ -388,7 +388,10 @@ class _CoverageTracker:
     seen_keys: set[str] = field(default_factory=set)
     last_readable: bool = False
     last_incomplete: bool = False
+    last_complete: bool = False
+    complete_samples: int = 0
     any_unreadable: bool = False
+    any_incomplete: bool = False
     stop_reason: str = 'not_started'
 
     def record(self, roster: Roster, union: Roster) -> None:
@@ -410,6 +413,11 @@ class _CoverageTracker:
             }
         )
         self.any_unreadable = self.any_unreadable or unreadable
+        self.last_complete = not unreadable and roster.enumeration_complete
+        if self.last_complete:
+            self.complete_samples += 1
+        else:
+            self.any_incomplete = True
         before = len(self.first_seen)
         sample: set[str] = set()
         for entry in roster.allowed_entries:
@@ -437,8 +445,21 @@ class _CoverageTracker:
         self.attempts += 1
         self.last_readable = False
         self.last_incomplete = True
+        self.last_complete = False
         self.any_unreadable = True
+        self.any_incomplete = True
         self.stable_samples = 0
+
+    def enumerated(self) -> bool:
+        """Whether this night holds a complete, bottomed-out sheet read (#181).
+
+        A complete sample reached the bottom of the list with no lost surface,
+        unreadable row or card-structure failure. The evidence is that
+        enumeration, not how many samples the stability rule happened to take.
+        One bad sample in the history still voids the proof: a partially-read
+        sheet must never turn an absent family into "no more rounds today".
+        """
+        return self.complete_samples > 0 and self.last_complete and not self.any_incomplete and not self.any_unreadable
 
     def reached(self, required: Collection[str]) -> bool:
         """Whether the union has seen every currently claimable family."""
@@ -1391,6 +1412,8 @@ def run_once(
                             blacklist,
                             family_store,
                             log,
+                            roster=current,
+                            complete_enumeration=coverage.enumerated(),
                         )
                         if current.incomplete:
                             # The read already proves the night is open. Another
@@ -1668,17 +1691,33 @@ def run_once(
             final_roster = merge_rosters(union_roster, latest_roster) if latest_roster is not None else union_roster
             if final_roster is not None:
                 final_roster = _with_day_refresh(final_roster, day_refresh, blocked=day_refresh_blocked)
+                complete_enumeration = coverage.enumerated() and not final_roster.incomplete
                 required = _claimable_coverage_keys(
                     context.catalogue,
                     context.state,
                     blacklist,
                     family_store,
                     log,
+                    roster=final_roster,
+                    complete_enumeration=complete_enumeration,
                 )
                 if coverage.stop_reason in {'not_started', 'run_ended'}:
                     coverage.finish(required)
                 stable = coverage.samples >= MIN_COVERAGE_SAMPLES and coverage.stable_samples >= COVERAGE_STALE_SAMPLES
                 read_trustworthy = coverage.assessed(required) and not final_roster.incomplete
+                no_more_rounds = _no_more_rounds_keys(
+                    final_roster,
+                    context.catalogue,
+                    context.state,
+                    blacklist,
+                    complete_enumeration=complete_enumeration,
+                )
+                offered_unclaimed = _offered_unclaimed_keys(
+                    final_roster,
+                    context.catalogue,
+                    context.state,
+                    blacklist,
+                )
                 unread_families, already_claimed_families, not_offered, dormant = _family_rotation(
                     final_roster,
                     context.catalogue,
@@ -1691,6 +1730,7 @@ def run_once(
                     retry_days=context.config.family_retry_days,
                     probed=probed,
                     trustworthy=read_trustworthy,
+                    no_more_rounds=no_more_rounds,
                     logger=log,
                 )
                 final_roster = replace(
@@ -1711,6 +1751,8 @@ def run_once(
                     # more sampling was wanted, so the night stays open.
                     rotation_confirmed=read_trustworthy and not unread_families,
                     unread_families=unread_families,
+                    no_more_rounds_families=no_more_rounds,
+                    offered_unclaimed_families=offered_unclaimed,
                     not_offered_families=not_offered,
                     dormant_families=dormant,
                     already_claimed_families=already_claimed_families,
@@ -4378,12 +4420,72 @@ def _with_settled_families(
     return replace(roster, settled_families=settled)
 
 
+def _no_more_rounds_keys(
+    roster: Roster,
+    catalogue: TaskCatalogue,
+    state: DailyStateStore,
+    blacklisted: Mapping[str, int],
+    *,
+    complete_enumeration: bool,
+) -> tuple[str, ...]:
+    """Families a complete sheet proves offered no further round today (#181).
+
+    A repeatable family can complete a round and then be withdrawn from the
+    sheet while its catalogue ``max_per_run`` still has room. Only a complete,
+    bottomed-out enumeration may draw that conclusion: the same absence from a
+    partial read is unknown and keeps the family unread. The day's limit is what
+    the sheet actually offered (the completion count), not the static bound.
+    """
+    if not complete_enumeration:
+        return ()
+    seen = {entry.key for entry in roster.allowed_entries if entry.key is not None}
+    exhausted: list[str] = []
+    for spec in catalogue.allowed:
+        if spec.category not in _EXECUTORS or spec.key in blacklisted or spec.key in seen:
+            continue
+        count = _daily_count(state, spec.key)
+        if count is not None and 0 < count < spec.max_per_run:
+            exhausted.append(spec.key)
+    return tuple(exhausted)
+
+
+def _offered_unclaimed_keys(
+    roster: Roster | None,
+    catalogue: TaskCatalogue,
+    state: DailyStateStore,
+    blacklisted: Mapping[str, int],
+) -> tuple[str, ...]:
+    """Claimable families the sheet still offered with a live GO (#181).
+
+    This is the opposite of a withdrawn round: the app was still offering work
+    and the walk did not complete it (a budget or pass stop, a retryable
+    failure, or a blacklist). It is reported separately from a family that
+    stopped offering rounds and from one no read has ever shown.
+    """
+    if roster is None:
+        return ()
+    offered = {
+        entry.key for entry in roster.allowed_entries if entry.key is not None and entry.dispatch_target is not None
+    }
+    keys: list[str] = []
+    for spec in catalogue.allowed:
+        if spec.category not in _EXECUTORS or spec.key in blacklisted or spec.key not in offered:
+            continue
+        count = _daily_count(state, spec.key)
+        if count is not None and count < spec.max_per_run:
+            keys.append(spec.key)
+    return tuple(keys)
+
+
 def _claimable_coverage_keys(
     catalogue: TaskCatalogue,
     state: DailyStateStore,
     blacklisted: Mapping[str, int],
     store: FamilyObservationStore,
     logger: logging.Logger,
+    *,
+    roster: Roster | None = None,
+    complete_enumeration: bool = False,
 ) -> tuple[str, ...]:
     """Families the readable union must cover before sampling can stop (#165).
 
@@ -4391,13 +4493,34 @@ def _claimable_coverage_keys(
     executor, or already dormant under #161 is legitimately settled: its absence
     is expected rather than evidence of a missed sample. Everything else is
     claimable today and therefore part of the coverage target.
+
+    A family with a completion today that is absent from a complete, bottomed-out
+    sheet is also settled (#181): the sheet offered one round and then stopped,
+    so the day's derived limit is what the sheet actually offered, not the static
+    ``max_per_run``. A partial read never reaches this branch and a family never
+    seen at all stays in the target.
     """
+    no_more_rounds = (
+        _no_more_rounds_keys(
+            roster,
+            catalogue,
+            state,
+            blacklisted,
+            complete_enumeration=complete_enumeration,
+        )
+        if roster is not None
+        else ()
+    )
     candidates: list[str] = []
     for spec in catalogue.allowed:
         if spec.category not in _EXECUTORS or spec.key in blacklisted:
             continue
         count = _daily_count(state, spec.key)
         if count is not None and count >= spec.max_per_run:
+            continue
+        if spec.key in no_more_rounds:
+            # A partially completed family that a complete sheet no longer
+            # offers has exhausted the rounds the app is giving today.
             continue
         candidates.append(spec.key)
     try:
@@ -4444,6 +4567,7 @@ def _family_rotation(
     retry_days: int,
     probed: Collection[str],
     trustworthy: bool,
+    no_more_rounds: Collection[str] = (),
     logger: logging.Logger,
 ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[FamilyEvidence, ...], tuple[FamilyEvidence, ...]]:
     """Split unseen catalogue families into unread, claimed and not offered.
@@ -4455,6 +4579,8 @@ def _family_rotation(
       the family behind another rotation. It keeps the night open (#149).
     * ``already claimed`` — the day state already reached the family's daily
       limit, so its absence is expected.
+    * ``no more rounds`` — the family completed a round today and a complete
+      enumeration no longer offers it, so the day's rounds are over (#181).
     * ``not offered`` — the family crossed :data:`family_dormancy_days`
       consecutive complete days without a sighting. It no longer blocks
       completion, but it is named with its streak and sample count. A dormant
@@ -4487,6 +4613,11 @@ def _family_rotation(
             # claimed earlier in the day.
             if seen_key:
                 tracked.append(spec.key)
+            continue
+        if spec.key in no_more_rounds:
+            # The family completed today and a complete enumeration no longer
+            # offers it. Its absence is the expected end of the day's rounds,
+            # not absence evidence to advance dormancy (#181).
             continue
         unclaimed.append(spec.key)
         tracked.append(spec.key)
