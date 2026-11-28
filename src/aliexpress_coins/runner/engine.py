@@ -333,11 +333,26 @@ MIN_COVERAGE_SAMPLES = 2
 COVERAGE_STALE_SAMPLES = 3
 """How many consecutive samples may add no family before the union is called stable."""
 
-MAX_COVERAGE_SAMPLES = 12
-"""The absolute cap on fresh coverage samples in one night.
+COVERAGE_SAMPLES_PER_FAMILY = 3
+"""How many fresh samples each catalogue family is allowed before the backstop (#177).
 
-The effective bound is clamped to the configured pass and task budgets; see
-:func:`_coverage_sample_limit`. It is a sampling bound, not a dispatch bound.
+The stability rule already stops ordinary sampling after
+:data:`COVERAGE_STALE_SAMPLES` samples add nothing. This multiplier is only the
+backstop for a sheet that keeps showing new families: a family can be hidden
+behind two consecutive rotation windows and still appear in the third. Deriving
+the bound from the catalogue's executor families keeps it independent of passes
+and dispatches, which measure different work.
+"""
+
+MAX_COVERAGE_SAMPLES = 64
+"""The absolute cap on fresh coverage samples in one night (#177).
+
+This is a backstop for a pathological catalogue, not the sampling bound. The
+effective bound is derived from the catalogue by
+:func:`_coverage_sample_limit`; the wall-clock budget is the honest limit when a
+large, genuinely rotating catalogue needs many samples. Hitting this cap while
+the union is still growing is reported as ``sample_bound_mid_growth``, not as an
+incomplete read.
 """
 
 
@@ -360,11 +375,13 @@ class _CoverageTracker:
     attempts: int = 0
     stable_samples: int = 0
     union_sizes: list[int] = field(default_factory=list)
+    growth: list[int] = field(default_factory=list)
     sample_families: list[tuple[str, ...]] = field(default_factory=list)
     first_seen: dict[str, int] = field(default_factory=dict)
     seen_keys: set[str] = field(default_factory=set)
     last_readable: bool = False
     last_incomplete: bool = False
+    last_added: bool = False
     any_unreadable: bool = False
     stop_reason: str = 'not_started'
 
@@ -401,6 +418,8 @@ class _CoverageTracker:
                 self.first_seen[identity] = self.samples
         self.sample_families.append(tuple(sorted(sample)))
         added = len(self.first_seen) > before
+        self.last_added = added
+        self.growth.append(len(self.first_seen) - before)
         if unreadable:
             self.stable_samples = 0
         else:
@@ -413,6 +432,7 @@ class _CoverageTracker:
         self.attempts += 1
         self.last_readable = False
         self.last_incomplete = True
+        self.last_added = False
         self.any_unreadable = True
         self.stable_samples = 0
 
@@ -432,6 +452,10 @@ class _CoverageTracker:
             return False
         return not (self.stable_samples >= COVERAGE_STALE_SAMPLES and self.samples >= MIN_COVERAGE_SAMPLES)
 
+    def bound_hit_mid_growth(self, required: Collection[str]) -> bool:
+        """Whether the total-sample backstop stopped a union that was still growing (#177)."""
+        return self.stop_reason == 'total_sample_bound' and self.last_added and not self.reached(required)
+
     def finish(self, required: Collection[str]) -> None:
         """Name why sampling stopped, without claiming a bound the union disproves."""
         if not self.last_readable and self.attempts:
@@ -440,10 +464,12 @@ class _CoverageTracker:
             self.stop_reason = 'unreadable_history'
         elif self.samples >= MIN_COVERAGE_SAMPLES and self.reached(required):
             self.stop_reason = 'coverage_reached'
+        elif self.stable_samples >= COVERAGE_STALE_SAMPLES and self.samples >= MIN_COVERAGE_SAMPLES:
+            # Evidence of stability outranks the backstop when both apply: a
+            # ceiling reached on a stable union is not a mid-growth stop.
+            self.stop_reason = 'stable_sample_bound'
         elif self.attempts >= self.sample_limit:
             self.stop_reason = 'total_sample_bound'
-        elif self.stable_samples >= COVERAGE_STALE_SAMPLES and self.samples >= MIN_COVERAGE_SAMPLES:
-            self.stop_reason = 'stable_sample_bound'
         else:
             self.stop_reason = 'run_ended'
 
@@ -479,10 +505,13 @@ class _CoverageTracker:
                 f'({self.samples} readable sample(s) of at most {self.sample_limit})'
             )
         elif self.stop_reason == 'total_sample_bound':
+            growth = ' -> '.join(str(count) for count in self.growth) if self.growth else 'not recorded'
             detail = (
                 f'sample bound of {self.sample_limit} reached with the union still growing '
-                f'({self.samples} readable sample(s))'
+                f'({self.samples} readable sample(s); new families per sample: {growth})'
             )
+            if self.bound_hit_mid_growth(required):
+                detail = f'{detail}; bound hit mid-growth'
         elif self.stop_reason == 'incomplete_roster':
             return f'the read was incomplete after {self.samples} readable sample(s)'
         elif self.stop_reason == 'unreadable_surface':
@@ -502,10 +531,32 @@ class _CoverageTracker:
         return detail
 
 
-def _coverage_sample_limit(*, max_passes: int, task_limit: int) -> int:
-    """Clamp the sampling bound to the configured pass and task budgets (#141/#166)."""
-    budget_bound = min(max_passes, task_limit)
-    return max(MIN_COVERAGE_SAMPLES, min(MAX_COVERAGE_SAMPLES, budget_bound))
+def _coverage_sample_limit(
+    *,
+    claimable_families: int | None = None,
+    max_passes: int | None = None,
+    task_limit: int | None = None,
+) -> int:
+    """Derive the sampling backstop from the catalogue, not another budget (#177).
+
+    ``claimable_families`` is the number of catalogue families this build can
+    dispatch. A rotating sheet gets :data:`COVERAGE_SAMPLES_PER_FAMILY` samples
+    per family before the absolute backstop applies. ``max_passes`` and
+    ``task_limit`` are accepted only for callers written before #177 and are
+    deliberately ignored: passes and dispatches measure different work and must
+    never clamp sampling. With no family count the absolute backstop is used.
+    """
+    if claimable_families is None:
+        return MAX_COVERAGE_SAMPLES
+    if claimable_families < 0:
+        raise ValueError(f'claimable_families must not be negative, got {claimable_families!r}')
+    derived = max(MIN_COVERAGE_SAMPLES, claimable_families * COVERAGE_SAMPLES_PER_FAMILY)
+    return min(MAX_COVERAGE_SAMPLES, derived)
+
+
+def _coverage_family_count(catalogue: TaskCatalogue) -> int:
+    """How many catalogue families this runner can actually dispatch (#177)."""
+    return sum(1 for spec in catalogue.allowed if spec.category in _EXECUTORS)
 
 
 @dataclass(slots=True)
@@ -1009,6 +1060,9 @@ def run_once(
             if roster.empty and roster.surface_variant is Surface.NON_APP:
                 raise StateTimeout('the shortcut route did not leave the non-app foreground surface')
             context.state.begin_run(at=context.wall_clock())
+            coverage_sample_limit = _coverage_sample_limit(
+                claimable_families=_coverage_family_count(context.catalogue),
+            )
             observer = (
                 observer
                 if observer is not None
@@ -1016,7 +1070,7 @@ def run_once(
                     context,
                     report,
                     roster,
-                    max_observations=task_limit + context.config.max_passes + 2,
+                    max_observations=task_limit + coverage_sample_limit + 2,
                 )
             )
             family_store = context.family_store or FamilyObservationStore.from_state(
@@ -1025,12 +1079,7 @@ def run_once(
                 logger=log,
             )
             union_roster: Roster | None = roster
-            coverage = _CoverageTracker(
-                sample_limit=_coverage_sample_limit(
-                    max_passes=context.config.max_passes,
-                    task_limit=task_limit,
-                ),
-            )
+            coverage = _CoverageTracker(sample_limit=coverage_sample_limit)
             coverage.record(roster, roster)
             last_observation: RosterObservation | None = None
 
@@ -1536,9 +1585,11 @@ def run_once(
                     rotation_agreeing_samples=coverage.stable_samples,
                     rotation_stable_samples=coverage.stable_samples,
                     rotation_union_sizes=tuple(coverage.union_sizes),
+                    rotation_growth=tuple(coverage.growth),
                     rotation_first_seen=tuple(sorted(coverage.first_seen.items(), key=lambda item: (item[1], item[0]))),
                     rotation_sample_families=tuple(coverage.sample_families),
                     rotation_stop_reason=coverage.stop_reason,
+                    rotation_growing_at_bound=coverage.bound_hit_mid_growth(required),
                     rotation_sample_bound=coverage.sample_limit,
                     rotation_stable=stable,
                     # Coverage is the completion proof, but a claimable family
@@ -3389,7 +3440,8 @@ def _observer(
 ) -> RosterObserver:
     if max_observations is None:
         task_limit = resolve_task_budget(context.config, context.catalogue).limit
-        cap = task_limit + context.config.max_passes + 2
+        sample_limit = _coverage_sample_limit(claimable_families=_coverage_family_count(context.catalogue))
+        cap = task_limit + sample_limit + 2
     else:
         cap = max_observations
     return RosterObserver(
@@ -4064,7 +4116,17 @@ def _night_record(
     completed = sum(1 for task in report.tasks if task.completed)
     retryable = len(_claimable_task_failures(report, state, catalogue))
     roster_incomplete = bool(report.roster and report.roster.get('incomplete', False))
-    if roster_incomplete:
+    rotation = cast(dict[str, Any], (report.roster or {}).get('rotation') or {})
+    bound_mid_growth = bool(roster is not None and roster.rotation_growing_at_bound) or bool(
+        rotation.get('growing_at_bound')
+    )
+    if bound_mid_growth:
+        # A backstop that cut a growing union short is not the same evidence as a
+        # read that could not be trusted: the sheet was readable, sampling just
+        # ran out. Name it separately so the operator can raise the time budget
+        # rather than chasing an unreadable surface (#177).
+        outcome = NightOutcome.SAMPLE_BOUND_MID_GROWTH
+    elif roster_incomplete:
         outcome = NightOutcome.INCOMPLETE_ROSTER
     elif retryable or report.blacklist:
         # A blacklisted task is an exhausted attempt bound, not proof that the

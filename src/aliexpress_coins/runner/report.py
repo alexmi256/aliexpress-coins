@@ -893,6 +893,12 @@ def _night_summary(night: dict[str, Any]) -> str:
     if outcome == NightOutcome.INCOMPLETE_ROSTER.value:
         text = 'open — the roster read was incomplete; the day is not complete and a later run may retry'
         return text if not dormant else f'{text}; dormant and not offered: {dormant}'
+    if outcome == NightOutcome.SAMPLE_BOUND_MID_GROWTH.value:
+        text = (
+            'open — the sampling backstop was hit while the union was still growing; '
+            'the day is not complete and a longer run may see the remaining families'
+        )
+        return text if not dormant else f'{text}; dormant and not offered: {dormant}'
     text = (
         f'open — {retryable} retryable task failure(s) of {dispatched} dispatch(es) remain; '
         'the day is not complete and a later run may retry'
@@ -1022,6 +1028,8 @@ def _rotation_summary(roster: dict[str, Any] | None) -> str:
     stop_reason = rotation.get('stopping_reason')
     union_sizes = rotation.get('union_sizes') or []
     unions = ' -> '.join(str(size) for size in union_sizes) if union_sizes else 'not recorded'
+    growth = rotation.get('growth') or []
+    growth_text = ' -> '.join(str(count) for count in growth) if growth else ''
     first_seen = rotation.get('first_seen')
     first_text = ''
     if isinstance(first_seen, dict) and first_seen:
@@ -1043,6 +1051,8 @@ def _rotation_summary(roster: dict[str, Any] | None) -> str:
         stopped = f'sample bound: {stable_samples} sample(s) added no new family'
     elif stop_reason == 'total_sample_bound':
         stopped = f'sample bound of {bound} sample(s) reached with the union still growing'
+        if rotation.get('growing_at_bound'):
+            stopped = f'{stopped} (bound hit mid-growth)'
     elif stop_reason == 'incomplete_roster':
         stopped = 'the read was incomplete'
     elif stop_reason == 'unreadable_surface':
@@ -1055,6 +1065,8 @@ def _rotation_summary(roster: dict[str, Any] | None) -> str:
         f'{"confirmed" if confirmed else "not confirmed"} after {samples} sample(s); '
         f'union size(s) {unions}; stable union: {"yes" if stable else "no"}; stopped on {stopped}'
     )
+    if growth_text:
+        detail = f'{detail}; new families per sample: {growth_text}'
     if first_text:
         detail = f'{detail}; first seen: {first_text}'
     if families_text:

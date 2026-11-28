@@ -493,12 +493,16 @@ class Roster:
     """How many trailing readable samples added no new catalogue family."""
     rotation_union_sizes: tuple[int, ...] = ()
     """The union's row count after each readable sample, in sample order (#165)."""
+    rotation_growth: tuple[int, ...] = ()
+    """How many new family identities each readable sample added, in sample order (#177)."""
     rotation_first_seen: tuple[tuple[str, int], ...] = ()
     """Each family identity and the 1-based sample in which it first appeared (#165)."""
     rotation_sample_families: tuple[tuple[str, ...], ...] = ()
     """The row identities each readable sample showed, in sample order (#165)."""
     rotation_stop_reason: str | None = None
     """Why sampling stopped: coverage reached, a sample bound, or an incomplete read."""
+    rotation_growing_at_bound: bool = False
+    """Whether the total-sample backstop stopped a union that was still growing (#177)."""
     rotation_sample_bound: int | None = None
     """The explicit limit on fresh coverage samples for this night."""
     rotation_stable: bool = False
@@ -524,6 +528,7 @@ class Roster:
         object.__setattr__(self, 'card_structure_titles', tuple(self.card_structure_titles))
         object.__setattr__(self, 'card_structure_keys', tuple(self.card_structure_keys))
         object.__setattr__(self, 'rotation_union_sizes', tuple(self.rotation_union_sizes))
+        object.__setattr__(self, 'rotation_growth', tuple(self.rotation_growth))
         object.__setattr__(self, 'rotation_first_seen', tuple(self.rotation_first_seen))
         object.__setattr__(
             self,
@@ -724,9 +729,11 @@ class Roster:
                 'agreeing_samples': self.rotation_agreeing_samples,
                 'stable_samples': self.rotation_stable_samples,
                 'union_sizes': list(self.rotation_union_sizes),
+                'growth': list(self.rotation_growth),
                 'first_seen': dict(self.rotation_first_seen),
                 'sample_families': [list(families) for families in self.rotation_sample_families],
                 'stopping_reason': self.rotation_stop_reason,
+                'growing_at_bound': self.rotation_growing_at_bound,
                 'sample_bound': self.rotation_sample_bound,
                 'stable': self.rotation_stable,
                 'confirmed': self.rotation_confirmed,

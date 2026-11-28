@@ -624,7 +624,7 @@ gate in #41.
 | **Surface** | the screen family the roster was read from (`rows_present`, `boost_page`, ...) |
 | **Route** | the route used and the routes tried, including a warm re-entry |
 | **Roster** | row count, allowed count and refused count, with the read status and any swallowed-row warning |
-| **Rotation** | how many Coins boost sheet samples backed the conclusion, the union size after each sample, the sample in which each family first appeared, whether the union was stable, why sampling stopped, and which catalogue families no read saw (still unread, not offered/dormant with sample evidence, vs already claimed today) |
+| **Rotation** | how many Coins boost sheet samples backed the conclusion, the union size after each sample, how many new families each sample added, the sample in which each family first appeared, whether the union was stable, why sampling stopped, and which catalogue families no read saw (still unread, not offered/dormant with sample evidence, vs already claimed today). The sample backstop is derived from the dispatchable catalogue families, not from `max_passes`; a backstop hit while the union is still growing is named `bound hit mid-growth` |
 | **Observations** | how many roster diffs were logged in `roster.jsonl` |
 | **Balance** | before and after, with the delta when both frames were readable |
 | **Popups closed** | verified dismissals by family, or `none` |
@@ -814,8 +814,9 @@ If a night claims nothing, check in this order:
    are absent because the server has already credited them, the day is claimed. Wait for the next
    reset; do not re-press a claimed card.
 7. **State.** Read `state/daily-<YYYY-MM-DD>.json`. `completed_night` is the scheduler's skip flag,
-   `last_night` records the decision behind it (`exhausted`, `retryable_failures` or
-   `incomplete_roster`, with the dispatch and failure counts), and `acted_unverified` names tasks
+   `last_night` records the decision behind it (`exhausted`, `retryable_failures`,
+   `incomplete_roster` or `sample_bound_mid_growth`, with the dispatch and failure counts), and
+   `acted_unverified` names tasks
    that acted without proof and still need a fresh-row re-check. `last_night.dormant_families` names
    every `not_offered` family with `unseen_since`, `missed_days`, `samples`, `dormant_since`,
    `next_probe` and `retried_on`. `state/family-observations.json` is the cross-day absence ledger;
@@ -898,7 +899,8 @@ notifier cannot leave rotation pinned.
 
 State files are one per local day: `state/daily-<YYYY-MM-DD>.json`. Each file carries the day's
 completion counts, `completed_night` (the scheduler's skip flag), `last_night` (the outcome of the
-last finished walk: `exhausted` or `retryable_failures`, with counts), `acted_unverified` (tasks
+last finished walk: `exhausted`, `retryable_failures`, `incomplete_roster` or
+`sample_bound_mid_growth`, with counts), `acted_unverified` (tasks
 that acted without proof and must be re-read before another tap) and `blacklist` (tasks skipped for
 the rest of that local day, with the attempts spent; the next day's file starts empty). The
 directory also holds
