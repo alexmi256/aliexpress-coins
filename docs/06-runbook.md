@@ -546,14 +546,16 @@ classification cannot see it. On the first run of a local day — the day file i
 `last_run_at` belongs to yesterday — the engine force-fires the shortcut deep link before the first
 roster read, and if that does not change the frame it force-stops and restarts the app once. The
 reload is only trusted when the evidence proves it happened: a loading frame on the way in, a changed
-coin balance, a changed roster/badge set, or a claimed badge that disagrees with yesterday's stored
-completions. The result is written as a `day_refresh` recovery and under `roster.day_refresh` with
-`proved`, `evidence`, `detail` and `blocked`; an unproved reload is reported rather than silently
-accepted. A first pass that reads zero dispatchable rows while the catalogue still has claimable
+coin balance, a concrete claimed-to-unclaimed badge transition on a family visible in the new frame,
+or a badge that disagrees with yesterday's stored completions on a shared visible family. A family
+that is merely absent from this rotation, a denied row or an unreadable after-read is not evidence.
+The result is written as a `day_refresh` recovery and under `roster.day_refresh` with `proved`,
+`evidence`, `detail` and `blocked`; an unproved reload is reported and the suspect frame is not used
+for dispatch. A first pass that reads no executable work while the catalogue still has claimable
 families and the day state is empty is treated as that contradiction: the engine forces one reload
 and second read before concluding. If the second read still shows nothing and no reload evidence
-appeared, `day_refresh.blocked` is true and the roster is incomplete, so the all-claimed frame cannot
-complete the day. Later runs on the same local day do not force the refresh again.
+appeared, `day_refresh.blocked` is true and the roster is incomplete, so the frame cannot complete
+the day or dispatch a task. Later runs on the same local day do not force the refresh again.
 
 **Not offered, not unread (#161).** The #149 rule needs an exit for a family the account simply is
 not being offered. Absence is counted in `state/family-observations.json`, once per local day, only

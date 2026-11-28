@@ -1081,6 +1081,7 @@ def run_once(
             log.info('%s', _event('run_hygiene', **hygiene.as_dict()))
 
             controller = controller if controller is not None else _controller(context, frame)
+            start_frame = frame
             if context.start_normalisation:
                 frame = _normalise_start(
                     context,
@@ -1090,7 +1091,9 @@ def run_once(
                     log,
                     on_dismiss=record_dismissal,
                 )
-            if context.state.first_run_of_day():
+            if context.state.first_run_of_day() and (
+                not context.start_normalisation or is_known_good_coins_page(start_frame)
+            ):
                 # A stale coins page is still a coins page, so #168's surface
                 # normalisation cannot see it. Re-enter through the measured
                 # reload route and demand evidence before the first roster read,
@@ -1116,7 +1119,6 @@ def run_once(
             roster, route_error = _discover_or_fallback(context, controller, on_dismiss=record_dismissal)
             roster = _with_settled_families(roster, context.state, context.catalogue)
             if _empty_day_contradiction(roster, context.state, context.catalogue):
-                first_signature = _badge_signature(roster)
                 contradiction_frame = _capture(context.capture)
                 _, contradiction = _refresh_day_boundary(
                     context,
@@ -1129,21 +1131,6 @@ def run_once(
                 )
                 reread, route_error2 = _discover_or_fallback(context, controller, on_dismiss=record_dismissal)
                 reread = _with_settled_families(reread, context.state, context.catalogue)
-                if not contradiction.proved and _badge_signature(reread) != first_signature:
-                    contradiction = replace(
-                        contradiction,
-                        proved=True,
-                        evidence='the second roster read differed from the first',
-                        detail='the reload after zero dispatchable rows was proved by the second read',
-                    )
-                    report.recoveries[-1] = RecoveryRecord(
-                        scope='day_boundary',
-                        trigger='empty_day_contradiction',
-                        outcome='recovered',
-                        detail=contradiction.detail,
-                        attempts=contradiction.attempts,
-                        surface=contradiction.surface,
-                    )
                 if day_refresh is None or (contradiction.proved and not day_refresh.proved):
                     day_refresh = contradiction
                 roster = reread
@@ -1162,6 +1149,8 @@ def run_once(
                             ),
                         ),
                     )
+            if day_refresh is not None and not day_refresh.proved:
+                day_refresh_blocked = True
             roster = _with_day_refresh(roster, day_refresh, blocked=day_refresh_blocked)
             report.route_error = route_error
             if roster.empty and roster.surface_variant is Surface.UNKNOWN:
@@ -1176,6 +1165,13 @@ def run_once(
             report.write()
             if roster.empty and roster.surface_variant is Surface.NON_APP:
                 raise StateTimeout('the shortcut route did not leave the non-app foreground surface')
+            if day_refresh_blocked:
+                reason = (
+                    day_refresh.detail
+                    if day_refresh is not None and not day_refresh.proved
+                    else 'the forced reload after the zero-dispatch contradiction did not prove a fresh frame'
+                )
+                raise StateTimeout(f'{reason}; the unproved frame was not used for dispatch')
             context.state.begin_run(at=context.wall_clock())
             coverage_sample_limit = _coverage_sample_limit(
                 claimable_families=_coverage_family_count(context.catalogue),
@@ -4778,23 +4774,18 @@ def _badge_roster(frame: Snapshot, catalogue: TaskCatalogue) -> Roster | None:
         return None
 
 
-def _badge_signature(roster: Roster | None) -> tuple[tuple[str, bool, str | None], ...] | None:
-    """A stable identity for a frame's row set, claim checks and progress badges."""
-    if roster is None:
-        return None
-    return tuple(
-        sorted(
-            (entry.key or entry.rule or normalize(entry.title), entry.claimed, entry.progress_text)
-            for entry in roster.entries
-        ),
-    )
-
-
 def _claimed_keys(roster: Roster | None) -> frozenset[str]:
     """Families this frame shows as already claimed."""
     if roster is None:
         return frozenset()
-    return frozenset(entry.key or entry.rule or normalize(entry.title) for entry in roster.entries if entry.claimed)
+    return frozenset(entry.key for entry in roster.allowed_entries if entry.key is not None and entry.claimed)
+
+
+def _visible_keys(roster: Roster | None) -> frozenset[str]:
+    """Allowed families visibly present in this frame."""
+    if roster is None:
+        return frozenset()
+    return frozenset(entry.key for entry in roster.allowed_entries if entry.key is not None)
 
 
 def _day_refresh_evidence(
@@ -4803,7 +4794,13 @@ def _day_refresh_evidence(
     previous: DailySnapshot | None,
     catalogue: TaskCatalogue,
 ) -> tuple[str, ...]:
-    """Collect the cheap evidence that a day-boundary reload replaced the frame (#178)."""
+    """Collect the cheap evidence that a day-boundary reload replaced the frame (#178).
+
+    Badge evidence is a concrete claimed -> unclaimed transition on a family
+    that is visible in the after frame. A family missing from this rotation, a
+    denied row or an unreadable after-read is not evidence, because it makes no
+    statement about whether the visible badges changed.
+    """
     evidence: list[str] = []
     if ScreenState.LOADING.value in reset.history:
         evidence.append('loading frame')
@@ -4814,16 +4811,23 @@ def _day_refresh_evidence(
     after_balance = read_coin_balance(after) if _on_coin_page(after) else None
     if before_balance is not None and after_balance is not None and before_balance != after_balance:
         evidence.append(f'balance {before_balance:g} -> {after_balance:g}')
-    before_roster = _badge_roster(before, catalogue)
     after_roster = _badge_roster(after, catalogue)
-    before_badges = _badge_signature(before_roster)
-    after_badges = _badge_signature(after_roster)
-    if before_badges is not None and after_badges is not None and before_badges != after_badges:
-        evidence.append('badge set changed')
-    elif previous is not None:
+    if after_roster is None:
+        return tuple(evidence)
+    visible = _visible_keys(after_roster)
+    after_claimed = _claimed_keys(after_roster)
+    before_claimed = _claimed_keys(_badge_roster(before, catalogue))
+    cleared = sorted((visible & before_claimed) - after_claimed)
+    if cleared:
+        evidence.append('claimed badge cleared on ' + ', '.join(repr(key) for key in cleared))
+    if previous is not None:
         previous_done = frozenset(key for key, count in previous.completions.items() if count > 0)
-        if previous_done and _claimed_keys(after_roster) != previous_done:
-            evidence.append("badge set differs from yesterday's completions")
+        cleared_yesterday = sorted((visible & previous_done) - after_claimed)
+        if cleared_yesterday:
+            evidence.append(
+                "badge set differs from yesterday's completions on "
+                + ', '.join(repr(key) for key in cleared_yesterday),
+            )
     return tuple(evidence)
 
 
@@ -4983,8 +4987,8 @@ def _empty_day_contradiction(
     state: DailyStateStore,
     catalogue: TaskCatalogue,
 ) -> bool:
-    """Whether an all-claimed frame contradicts an empty, claimable day (#178)."""
-    if not roster.entries or roster.dispatchable_entries:
+    """Whether a no-work frame contradicts an empty, claimable day (#178)."""
+    if not roster.entries:
         return False
     try:
         current = state.snapshot()
@@ -4992,7 +4996,19 @@ def _empty_day_contradiction(
         return False
     if current.run_count != 0 or current.completions:
         return False
-    return bool(_claimable_family_keys(catalogue, state, current.blacklist))
+    if not _claimable_family_keys(catalogue, state, current.blacklist):
+        return False
+    return not any(
+        _entry_dispatchable(
+            entry,
+            state,
+            blocked=set(),
+            blacklisted=current.blacklist,
+            attempted=None,
+            settled=set(),
+        )
+        for entry in roster.entries
+    )
 
 
 def _normalise_start(

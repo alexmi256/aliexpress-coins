@@ -34,7 +34,7 @@ from tests.test_issue_178_day_boundary import (
     _single_row_coin,
     _stale,
 )
-from tests.test_runner_engine import CAPTURED_AT, _Capture, _coin_frame, _context
+from tests.test_runner_engine import CAPTURED_AT, _boost_frame, _Capture, _coin_frame, _context
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -76,8 +76,8 @@ def test_unreadable_badge_reads_degrade_to_no_evidence(
     monkeypatch.setattr(engine, 'enumerate_roster', explode)
 
     assert engine._badge_roster(_coin_frame(), catalogue) is None
-    assert engine._badge_signature(None) is None
     assert engine._claimed_keys(None) == frozenset()
+    assert engine._visible_keys(None) == frozenset()
 
 
 def test_an_unreadable_daily_count_is_still_treatable_as_claimable(
@@ -111,13 +111,35 @@ def test_a_badge_disagreement_with_yesterday_is_evidence(
     catalogue: TaskCatalogue,
     recorded_coin: Snapshot,
 ) -> None:
-    stale = _stale(_single_row_coin(recorded_coin))
-    previous = DailySnapshot(day=CAPTURED_AT.date() - timedelta(days=1), completions={'coins_quiz': 1})
-    reset = ResetResult(True, 1, 'the same stale frame', snapshot=stale, history=('page',))
+    fresh = _single_row_coin(recorded_coin)
+    stale = _stale(fresh)
+    previous = DailySnapshot(day=CAPTURED_AT.date() - timedelta(days=1), completions={'boost_checkin': 1})
+    reset = ResetResult(True, 1, 'the fresh frame', snapshot=fresh, history=('page',))
 
     evidence = engine._day_refresh_evidence(stale, reset, previous, catalogue)
 
     assert any('yesterday' in item for item in evidence)
+
+
+def test_a_rotated_out_family_and_an_unreadable_after_read_are_not_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+    catalogue: TaskCatalogue,
+    recorded_coin: Snapshot,
+) -> None:
+    unchanged = _coin_frame()
+    previous = DailySnapshot(day=CAPTURED_AT.date() - timedelta(days=1), completions={'coins_quiz': 1})
+    reset = ResetResult(True, 1, 'unchanged', snapshot=unchanged, history=('page',))
+
+    assert engine._day_refresh_evidence(unchanged, reset, previous, catalogue) == ()
+
+    stale = _stale(_single_row_coin(recorded_coin))
+
+    def explode(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError('the after read is unreadable')
+
+    monkeypatch.setattr(engine, 'enumerate_roster', explode)
+    unreadable = ResetResult(True, 1, 'unreadable', snapshot=stale, history=('page',))
+    assert engine._day_refresh_evidence(stale, unreadable, previous, catalogue) == ()
 
 
 def test_an_unreadable_previous_day_is_reported_not_fatal(
@@ -277,6 +299,25 @@ def test_a_cold_start_that_also_cannot_reach_the_page_aborts(
             _logger(),
             trigger='first_run_of_day',
         )
+
+
+def test_a_row_without_an_executor_does_not_suppress_the_contradiction(
+    tmp_path: Path,
+    catalogue: TaskCatalogue,
+    corpus: PopupCorpus,
+) -> None:
+    frame = _boost_frame('shortcut')
+    roster = _roster(frame, catalogue)
+    assert roster.dispatchable_entries
+    context = _context(
+        tmp_path,
+        capture=_Capture(frame),
+        catalogue=catalogue,
+        corpus=corpus,
+        first_run=True,
+    )
+
+    assert engine._empty_day_contradiction(roster, context.state, catalogue) is True
 
 
 def test_an_unreadable_state_cannot_be_called_a_contradiction(

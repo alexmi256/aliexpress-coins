@@ -22,6 +22,7 @@ from aliexpress_coins.perception.snapshot import Snapshot
 from aliexpress_coins.perception.state import classify
 from aliexpress_coins.runner import engine
 from aliexpress_coins.runner.engine import EngineResult, RunContext
+from aliexpress_coins.runner.report import RunStatus
 from aliexpress_coins.runner.state import DailyStateStore
 from aliexpress_coins.tasks.catalogue import TaskCatalogue, load_task_catalogue
 from aliexpress_coins.tasks.discovery import (
@@ -33,7 +34,7 @@ from aliexpress_coins.tasks.discovery import (
 )
 from aliexpress_coins.tasks.surface import Surface, classify_surface
 from tests.support.frames import load_frame
-from tests.test_runner_engine import CAPTURED_AT, _Capture, _coin_frame, _context
+from tests.test_runner_engine import CAPTURED_AT, _Capture, _coin_frame, _context, _skeleton_frame
 
 ROOT = Path(__file__).resolve().parents[1]
 STATES = ROOT / 'tests' / 'data' / 'states'
@@ -73,6 +74,21 @@ def _stale(frame: Snapshot, *, progress: tuple[str, str] = ('0/6', '6/6')) -> Sn
         elif box.text == old:
             boxes.append(replace(box, text=new))
         elif old == '0/6' and box.text == '0/2':
+            boxes.append(replace(box, text='2/2'))
+        else:
+            boxes.append(box)
+    return replace(frame, boxes=tuple(boxes))
+
+
+def _mixed_stale(frame: Snapshot) -> Snapshot:
+    """Yesterday's shape with some claimed rows and some still showing ``GO``."""
+    boxes = []
+    for box in frame.boxes:
+        if box.text == 'GO' and box.bbox[1] > 1400:
+            boxes.append(replace(box, text='✓'))
+        elif box.text == '0/6':
+            boxes.append(replace(box, text='6/6'))
+        elif box.text == '0/2':
             boxes.append(replace(box, text='2/2'))
         else:
             boxes.append(box)
@@ -150,7 +166,7 @@ def test_a_stale_recorded_coin_page_is_refreshed_before_the_first_read(
     assert refresh.trigger == 'first_run_of_day'
     assert refresh.outcome == 'recovered'
     assert refresh.detail is not None
-    assert 'badge set changed' in refresh.detail or "yesterday's completions" in refresh.detail
+    assert 'claimed badge cleared' in refresh.detail or "yesterday's completions" in refresh.detail
     assert reads
     assert reads[0] >= 2, 'the first roster read happened before the forced reload'
     assert dispatched
@@ -193,9 +209,79 @@ def test_an_unprovable_reload_is_reported_and_cannot_complete_the_day(
     assert report.roster['day_refresh']['proved'] is False
     assert report.roster['day_refresh']['blocked'] is True
     assert report.roster['incomplete'] is True
-    assert report.night is not None
-    assert report.night['outcome'] == 'incomplete_roster'
+    assert report.status is RunStatus.FAILED
+    assert report.error is not None
+    assert 'unproved frame was not used for dispatch' in report.error
+    assert report.night is None
     assert context.state.snapshot().completed_night is False
+    assert dispatched == []
+
+
+def test_a_mixed_stale_roster_is_not_dispatched_without_refresh_proof(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    catalogue: TaskCatalogue,
+    corpus: PopupCorpus,
+    recorded_coin: Snapshot,
+) -> None:
+    mixed = _mixed_stale(recorded_coin)
+    mixed_roster = _roster(mixed, catalogue)
+    assert mixed_roster.dispatchable_entries
+    assert mixed_roster.claimed_entries
+    capture = _Capture(mixed)
+    dispatched: list[str] = []
+    _patch_open(monkeypatch, capture, [])
+    _patch_dispatch(monkeypatch, dispatched)
+    context = _context(
+        tmp_path,
+        capture=capture,
+        catalogue=catalogue,
+        corpus=corpus,
+        first_run=True,
+    )
+
+    report = engine.run_once(context)
+
+    refresh = _day_refresh(report)[0]
+    assert refresh.outcome == 'still_failed'
+    assert report.status is RunStatus.FAILED
+    assert report.roster is not None
+    assert report.roster['day_refresh']['blocked'] is True
+    assert dispatched == []
+
+
+def test_a_rotated_second_read_is_not_reload_proof(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    catalogue: TaskCatalogue,
+    corpus: PopupCorpus,
+    recorded_coin: Snapshot,
+) -> None:
+    stale = _stale(_single_row_coin(recorded_coin))
+    rotated = _stale(recorded_coin)
+    assert not _roster(stale, catalogue).dispatchable_entries
+    assert not _roster(rotated, catalogue).dispatchable_entries
+    assert _roster(stale, catalogue).titles != _roster(rotated, catalogue).titles
+    capture = _Capture(stale, stale, stale, stale, rotated)
+    dispatched: list[str] = []
+    _patch_open(monkeypatch, capture, [])
+    _patch_dispatch(monkeypatch, dispatched)
+    context = _context(
+        tmp_path,
+        capture=capture,
+        catalogue=catalogue,
+        corpus=corpus,
+        first_run=True,
+    )
+
+    report = engine.run_once(context)
+
+    refreshes = _day_refresh(report)
+    assert any(recovery.trigger == 'empty_day_contradiction' for recovery in refreshes)
+    assert all(recovery.outcome == 'still_failed' for recovery in refreshes)
+    assert report.status is RunStatus.FAILED
+    assert report.roster is not None
+    assert report.roster['day_refresh']['blocked'] is True
     assert dispatched == []
 
 
@@ -210,7 +296,7 @@ def test_a_zero_dispatch_first_pass_is_reloaded_and_read_once_more(
     fresh = _single_row_coin(recorded_coin)
     assert not _roster(stale, catalogue).dispatchable_entries
     assert _roster(fresh, catalogue).dispatchable_entries
-    capture = _Capture(stale, stale, stale, fresh)
+    capture = _Capture(stale, stale, stale, stale, _skeleton_frame(), fresh)
     reads: list[int] = []
     dispatched: list[str] = []
     _patch_open(monkeypatch, capture, reads)
@@ -242,8 +328,6 @@ def test_a_loading_frame_is_post_refresh_evidence(
     corpus: PopupCorpus,
     recorded_coin: Snapshot,
 ) -> None:
-    from tests.test_runner_engine import _skeleton_frame
-
     stale = _stale(_single_row_coin(recorded_coin))
     fresh = _single_row_coin(recorded_coin)
     capture = _Capture(stale, _skeleton_frame(), fresh)
@@ -315,8 +399,9 @@ def test_only_one_forced_refresh_happens_per_local_day(
     recorded_coin: Snapshot,
 ) -> None:
     fresh = _single_row_coin(recorded_coin)
+    stale = _stale(fresh)
     fresh_roster = _roster(fresh, catalogue)
-    first_capture = _Capture(fresh, fresh)
+    first_capture = _Capture(stale, _skeleton_frame(), fresh)
     first_reads: list[int] = []
     _patch_open(monkeypatch, first_capture, first_reads)
     _patch_dispatch(monkeypatch, [])
