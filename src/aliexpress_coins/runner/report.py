@@ -1072,11 +1072,23 @@ def _rotation_summary(roster: dict[str, Any] | None) -> str:
     if families_text:
         detail = f'{detail}{families_text}'
     unread = rotation.get('unread_families') or []
+    no_more_rounds = rotation.get('no_more_rounds_families') or []
+    offered_unclaimed = rotation.get('offered_unclaimed_families') or []
     not_offered = rotation.get('not_offered') or []
     claimed = rotation.get('already_claimed_families') or []
+    if offered_unclaimed:
+        detail = (
+            f'{detail}; offered and unclaimed (a live GO was not dispatched): '
+            f'{", ".join(str(key) for key in offered_unclaimed)}'
+        )
+    if no_more_rounds:
+        detail = (
+            f'{detail}; no more rounds offered today (completed today, then absent from a complete sheet): '
+            f'{", ".join(str(key) for key in no_more_rounds)}'
+        )
     if unread:
         detail = (
-            f'{detail}; claimable but unseen in every read, still claimable today: '
+            f'{detail}; claimable but unseen in every read, still claimable today (never seen at all): '
             f'{", ".join(str(key) for key in unread)}'
         )
     if not_offered:

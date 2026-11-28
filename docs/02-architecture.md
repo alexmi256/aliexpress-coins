@@ -112,8 +112,13 @@ blocking completion and remains visible in the report and day state. The ordinar
 still catches a return, and a dormant family also gets one explicit extra sample every
 `AECOINS_FAMILY_RETRY_DAYS`; a single sighting clears the dormancy. A family
 already completed to today's daily limit is named as already claimed rather than unseen (#161).
-A pass that lost a surface or had unreadable rows is never absence evidence, so it stays
-`unread_families` and keeps the night open (#161).
+A repeatable family that completed a round today but is absent from a complete, bottomed-out
+enumeration is named as `no_more_rounds_families`: the day's limit is what the sheet actually
+offered, not the static `max_per_run`, and the night may close. The same absence from a partial read
+stays `unread_families` and keeps the night open. A family the sheet still offered with a live `GO`
+that the walk did not claim is reported separately as `offered_unclaimed_families`, because that is
+a real failure rather than a withdrawal (#181). A pass that lost a surface or had unreadable rows is
+never absence evidence, so it stays `unread_families` and keeps the night open (#161).
 
 Repeated failures are handled by the pass and attempt bounds (`_needs_another_pass`,
 `_blacklist_task`), not by moving a row around in the sort. The pass bound follows progress, not a

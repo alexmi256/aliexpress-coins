@@ -151,7 +151,12 @@ family already completed to its daily limit in the day state — its absence is 
 was claimed earlier today. Those families are still named in the report as already claimed, not as
 unseen. `super_discounts` is the motivating case: run `20261126T100143Z` claimed it at 10:08Z, so its
 absence from every later sheet is expected, while an unseen and unclaimed family keeps the day open
-(#149). The second carve-out is dormancy (#161): after `AECOINS_FAMILY_DORMANCY_DAYS` (default 7,
+(#149). A partially completed repeatable family is a second, narrower carve-out (#181): when a
+complete, bottomed-out read no longer offers it, the report says `no_more_rounds_families` instead of
+claiming another round is available, because the day's limit is what the sheet offered. A partial
+read proves nothing and leaves it unseen. A family the sheet did still offer with a live `GO` is
+`offered_unclaimed_families`, a real failure kept distinct from both. The second carve-out is
+dormancy (#161): after `AECOINS_FAMILY_DORMANCY_DAYS` (default 7,
 floor 3) consecutive complete days with no sighting, the family is reported as `not_offered` and
 stops blocking completion, while remaining named with its `missed_days`/`samples`, and gets one
 explicit extra sample every `AECOINS_FAMILY_RETRY_DAYS` (default 7). The ordinary nightly read still
