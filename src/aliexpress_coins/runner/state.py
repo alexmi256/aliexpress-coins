@@ -452,6 +452,37 @@ class DailyStateStore:
         """Give #31 the whole day: counters, balance, run count and timestamp."""
         return self._loaded()
 
+    def first_run_of_day(self) -> bool:
+        """Whether this is the first run of the current local day (#178).
+
+        The day file is already keyed by local date, so an empty run count is
+        the ordinary first-run signal. The timestamp comparison covers a file
+        written by a process that crossed midnight: its date is today's file,
+        but the last run it recorded belongs to yesterday.
+        """
+        current = self._loaded()
+        if current.run_count == 0:
+            return True
+        now = self._clock()
+        last = current.last_run_at
+        if last is None:
+            return True
+        if last.tzinfo is not None and now.tzinfo is not None:
+            last = last.astimezone(now.tzinfo)
+        return last.date() != now.date()
+
+    def read_day(self, day: date) -> DailySnapshot | None:
+        """Read another local day's file without replacing today's cached state.
+
+        The day-boundary refresh needs yesterday's completions to tell a stale
+        claimed badge from today's unclaimed row. A missing file is ``None``;
+        a corrupt one is quarantined by the ordinary loader, exactly as it would
+        be when that day was current.
+        """
+        if not self._path_for(day).exists():
+            return None
+        return self._load(day)
+
     def reload(self) -> None:
         """Drop the cached snapshot so the next query reads the file again.
 

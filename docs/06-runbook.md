@@ -541,6 +541,20 @@ still `app_logged_out`, because no route can complete a task without an account.
 cannot prove the coins page ends the run with the named, bounded `unexpected_screen` failure rather
 than treating the bad frame as the roster or spinning until the wall-clock budget.
 
+**Day-boundary refresh (#178).** A stale overnight page is still a coins page, so surface
+classification cannot see it. On the first run of a local day — the day file is empty, or its
+`last_run_at` belongs to yesterday — the engine force-fires the shortcut deep link before the first
+roster read, and if that does not change the frame it force-stops and restarts the app once. The
+reload is only trusted when the evidence proves it happened: a loading frame on the way in, a changed
+coin balance, a changed roster/badge set, or a claimed badge that disagrees with yesterday's stored
+completions. The result is written as a `day_refresh` recovery and under `roster.day_refresh` with
+`proved`, `evidence`, `detail` and `blocked`; an unproved reload is reported rather than silently
+accepted. A first pass that reads zero dispatchable rows while the catalogue still has claimable
+families and the day state is empty is treated as that contradiction: the engine forces one reload
+and second read before concluding. If the second read still shows nothing and no reload evidence
+appeared, `day_refresh.blocked` is true and the roster is incomplete, so the all-claimed frame cannot
+complete the day. Later runs on the same local day do not force the refresh again.
+
 **Not offered, not unread (#161).** The #149 rule needs an exit for a family the account simply is
 not being offered. Absence is counted in `state/family-observations.json`, once per local day, only
 from a pass the engine could prove was a complete read (confirmed rotation, no lost surface, no
@@ -747,7 +761,7 @@ Raise a limit only deliberately; a larger budget is not a fix for a slow network
 | `balance_before`, `balance_after`, `balance_delta`, `balance_note` | the two recorded frames, or why one is unknown |
 | `popups_closed`, `shots`, `artifact_errors` | artifacts and best-effort write failures |
 | `failure_recordings` | one entry per recorded attempt: task/key/attempt, failure or abort code, artifact directory, frame and sidecar paths |
-| `recoveries` | one entry per start normalisation, task reset or surface restart: scope, task/key, trigger, reset attempts and surface, outcome (`recovered` / `still_failed`) and the retried executor result when one was issued |
+| `recoveries` | one entry per start normalisation, day-boundary refresh, task reset or surface restart: scope (`start`, `day_boundary`, `task`, `surface`), task/key, trigger, reset attempts and surface, outcome (`recovered` / `still_failed`) and the retried executor result when one was issued |
 | `notification` | attempted, sink, ok and a class-plus-status error |
 | `plan`, `plan_note` | the dry-run plan, when there was one; `plan.probe_failed` distinguishes an unreadable probe from evidence about the day, and `stable_waits` / `content_waits` / `roster_waits` record settling, row re-reads and row-set confirmation |
 | `abort` | safety code, reason and the screen that triggered it |
@@ -768,9 +782,10 @@ their `.json` sidecars; the balance is the bare number in the top quarter of the
 
 `run.jsonl` is the process log. Every line is a JSON object; the useful `event` values are
 `run_started`, `run_hygiene`, `policy_refusal`, `task_skipped`, `task_outcome`, `failure_retry`,
-`surface_reset`, `start_normalisation`, `task_recovery`, `roster_observe_failed`, `run_aborted`,
-`run_failed`, `notification_sent` / `notification_failed`, `runs_pruned` and `run_finished`. The level is on every line, so a pipeline can filter
-`level=ERROR` without parsing prose.
+`surface_reset`, `start_normalisation`, `day_refresh`, `task_recovery`, `roster_observe_failed`,
+`run_aborted`, `run_failed`, `notification_sent` / `notification_failed`, `runs_pruned` and
+`run_finished`. The level is on every line, so a pipeline can filter `level=ERROR` without parsing
+prose.
 
 `roster.jsonl` is the observed task list over time: each observation, what appeared, what
 disappeared and the route used. It is the record that answers "was the row ever offered?" without

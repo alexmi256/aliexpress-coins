@@ -43,7 +43,7 @@ import time
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
 from typing import Any, Protocol, cast
 
@@ -92,7 +92,13 @@ from aliexpress_coins.runner.safety import (
     _screen_report,
     unwrap_capture,
 )
-from aliexpress_coins.runner.state import DailyStateStore, FamilyObservationStore, NightOutcome, NightRecord
+from aliexpress_coins.runner.state import (
+    DailySnapshot,
+    DailyStateStore,
+    FamilyObservationStore,
+    NightOutcome,
+    NightRecord,
+)
 from aliexpress_coins.tasks.browse import return_to_coins_page, run_browse_task
 from aliexpress_coins.tasks.catalogue import AllowedTaskSpec, TaskCatalogue, TaskCategory, load_task_catalogue
 from aliexpress_coins.tasks.discovery import (
@@ -141,6 +147,7 @@ __all__ = [
     'MAX_NO_PROGRESS_PASSES',
     'RESET_ATTEMPTS',
     'TASK_RECOVERY_ATTEMPTS',
+    'DayRefreshResult',
     'EngineResult',
     'ResetResult',
     'RunContext',
@@ -573,6 +580,7 @@ class RunContext:
     state: DailyStateStore
     app_foreground: Callable[[], bool | None] | None = None
     warm_start: Callable[[], None] | None = None
+    cold_start: Callable[[], None] | None = None
     shortcut_present: Callable[[], bool | None] | None = None
     launch_shortcut: Callable[[], None] | None = None
     remove_shortcut: Callable[[], None] | None = None
@@ -705,6 +713,8 @@ class ResetResult:
     surface: str | None = None
     state: str | None = None
     snapshot: Snapshot | None = None
+    history: tuple[str, ...] = ()
+    navigations: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, object]:
         """Render the reset evidence without carrying the frame in ``run.json``."""
@@ -714,6 +724,46 @@ class ResetResult:
             'surface': self.surface,
             'state': self.state,
             'detail': self.detail,
+            'history': list(self.history),
+            'navigations': list(self.navigations),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class DayRefreshResult:
+    """What one forced reload at the local-day boundary proved (#178).
+
+    A stale foreground coin page is still a coin page, so surface
+    classification cannot tell it from today's page. This result carries the
+    evidence that the reload actually replaced the frame: a loading frame, a
+    changed balance, a changed roster/badge, or a badge that differs from
+    yesterday's stored completion set. ``proved`` false means the frame must
+    not be treated as today's roster.
+    """
+
+    attempted: bool
+    proved: bool
+    evidence: str | None
+    detail: str
+    attempts: int = 0
+    cold_start: bool = False
+    before_balance: float | None = None
+    after_balance: float | None = None
+    surface: str | None = None
+    snapshot: Snapshot | None = field(default=None, compare=False)
+
+    def as_dict(self) -> dict[str, object]:
+        """Render the evidence for the report without carrying the frame."""
+        return {
+            'attempted': self.attempted,
+            'proved': self.proved,
+            'evidence': self.evidence,
+            'detail': self.detail,
+            'attempts': self.attempts,
+            'cold_start': self.cold_start,
+            'before_balance': self.before_balance,
+            'after_balance': self.after_balance,
+            'surface': self.surface,
         }
 
 
@@ -833,6 +883,7 @@ def make_live_context(
     )
     foreground = _guarded_call(device.is_app_foreground, stop)
     warm_start = _guarded_call(device.warm_start, stop)
+    cold_start = _guarded_call(getattr(device, 'cold_start', device.warm_start), stop)
     fire_route = _guarded_call(device.navigate, stop)
     read_shortcut = _guarded_call(device.coins_shortcut_pinned, stop)
     launch_shortcut_call = _guarded_call(device.launch_coins_shortcut, stop)
@@ -884,6 +935,7 @@ def make_live_context(
         navigate=navigate,
         app_foreground=foreground,
         warm_start=warm_start,
+        cold_start=cold_start,
         shortcut_present=shortcut_present,
         launch_shortcut=launch_shortcut,
         remove_shortcut=remove_shortcut,
@@ -942,6 +994,8 @@ def run_once(
     observer = context.observer
     roster: Roster | None = None
     final_roster: Roster | None = None
+    day_refresh: DayRefreshResult | None = None
+    day_refresh_blocked = False
     status = RunStatus.COMPLETED
     detail: str | None = None
     attempted: set[str] = set()
@@ -1036,6 +1090,20 @@ def run_once(
                     log,
                     on_dismiss=record_dismissal,
                 )
+            if context.state.first_run_of_day():
+                # A stale coins page is still a coins page, so #168's surface
+                # normalisation cannot see it. Re-enter through the measured
+                # reload route and demand evidence before the first roster read,
+                # once per local day (#178).
+                frame, day_refresh = _refresh_day_boundary(
+                    context,
+                    controller,
+                    report,
+                    frame,
+                    log,
+                    trigger='first_run_of_day',
+                    on_dismiss=record_dismissal,
+                )
             _record_balance_before(
                 context,
                 controller,
@@ -1047,6 +1115,54 @@ def run_once(
             )
             roster, route_error = _discover_or_fallback(context, controller, on_dismiss=record_dismissal)
             roster = _with_settled_families(roster, context.state, context.catalogue)
+            if _empty_day_contradiction(roster, context.state, context.catalogue):
+                first_signature = _badge_signature(roster)
+                contradiction_frame = _capture(context.capture)
+                _, contradiction = _refresh_day_boundary(
+                    context,
+                    controller,
+                    report,
+                    contradiction_frame,
+                    log,
+                    trigger='empty_day_contradiction',
+                    on_dismiss=record_dismissal,
+                )
+                reread, route_error2 = _discover_or_fallback(context, controller, on_dismiss=record_dismissal)
+                reread = _with_settled_families(reread, context.state, context.catalogue)
+                if not contradiction.proved and _badge_signature(reread) != first_signature:
+                    contradiction = replace(
+                        contradiction,
+                        proved=True,
+                        evidence='the second roster read differed from the first',
+                        detail='the reload after zero dispatchable rows was proved by the second read',
+                    )
+                    report.recoveries[-1] = RecoveryRecord(
+                        scope='day_boundary',
+                        trigger='empty_day_contradiction',
+                        outcome='recovered',
+                        detail=contradiction.detail,
+                        attempts=contradiction.attempts,
+                        surface=contradiction.surface,
+                    )
+                if day_refresh is None or (contradiction.proved and not day_refresh.proved):
+                    day_refresh = contradiction
+                roster = reread
+                route_error = route_error2 or route_error
+                if _empty_day_contradiction(roster, context.state, context.catalogue) and not contradiction.proved:
+                    day_refresh_blocked = True
+                    log.warning(
+                        '%s',
+                        _event(
+                            'day_refresh_blocked',
+                            detail=(
+                                'the first pass read no dispatchable row while the catalogue still had '
+                                'claimable families and the day state was empty; the forced reload and '
+                                'second read could not prove a fresh frame, so the stale all-claimed '
+                                "surface was not accepted as today's roster"
+                            ),
+                        ),
+                    )
+            roster = _with_day_refresh(roster, day_refresh, blocked=day_refresh_blocked)
             report.route_error = route_error
             if roster.empty and roster.surface_variant is Surface.UNKNOWN:
                 # An empty roster is a load fault when the signed-out screen is
@@ -1555,6 +1671,7 @@ def run_once(
             latest_roster = observer.roster if observer is not None and observer.roster is not None else roster
             final_roster = merge_rosters(union_roster, latest_roster) if latest_roster is not None else union_roster
             if final_roster is not None:
+                final_roster = _with_day_refresh(final_roster, day_refresh, blocked=day_refresh_blocked)
                 required = _claimable_coverage_keys(
                     context.catalogue,
                     context.state,
@@ -2871,6 +2988,8 @@ def _reset_to_known_good(
     *,
     trigger: str,
     on_dismiss: Callable[[DismissReport], None] | None = None,
+    snapshot: Snapshot | None = None,
+    force_reentry: bool = False,
 ) -> ResetResult:
     """Reach the settled coins page through the measured shortcut route.
 
@@ -2881,6 +3000,11 @@ def _reset_to_known_good(
     same coin-page wait the discovery path uses before the reset is called
     failed. The unexpected-screen streak is suspended for the window because the
     screen has already been attributed to the task or start-of-run read.
+
+    ``snapshot`` is the frame the caller already has. ``force_reentry`` makes
+    the return route fire even when that frame is already a coin page, which is
+    how #178 tells a stale overnight page from today's; the ordinary return
+    route would accept the stale page without navigating.
     """
     log = context.logger if context.logger is not None else LOG
     window = context.safety.recovering() if context.safety is not None else nullcontext()
@@ -2888,6 +3012,8 @@ def _reset_to_known_good(
     error: str | None = None
     returned_attempts = 0
     returned = False
+    history: list[str] = []
+    navigations: list[str] = []
 
     with window:
         try:
@@ -2896,10 +3022,11 @@ def _reset_to_known_good(
                 context.capture,
                 context.corpus,
                 context.navigate,
-                snapshot=None,
+                snapshot=snapshot,
                 templates=context.templates,
                 route=SurfaceRoute.SHORTCUT,
                 attempts=RESET_ATTEMPTS,
+                force_reentry=force_reentry,
                 settle=context.config.settle_seconds,
                 clock=context.clock,
                 sleep=context.sleep,
@@ -2917,6 +3044,8 @@ def _reset_to_known_good(
             returned_attempts = result.attempts
             error = result.error
             frame = result.snapshot
+            history.extend(result.history)
+            navigations.extend(route.value for route in result.navigations)
             if returned and frame is not None and not is_known_good_coins_page(frame):
 
                 def dismiss_popup(_snapshot: Snapshot) -> None:
@@ -2950,6 +3079,7 @@ def _reset_to_known_good(
                     error = f'{type(exc).__name__}: {exc}'
                 else:
                     frame = arrival.snapshot
+                    history.extend(state.value for state in arrival.history)
         if frame is None:
             try:
                 frame = _capture(context.capture)
@@ -2989,6 +3119,8 @@ def _reset_to_known_good(
         surface=surface_name,
         state=state_name,
         snapshot=frame,
+        history=tuple(history),
+        navigations=tuple(navigations),
     )
 
 
@@ -4620,6 +4752,247 @@ def _record_balance_before(
     _observe_balance(context, report.balance_before, log)
     if report.balance_before is None:
         report.balance_note = 'the coins page did not render a readable balance before the first task'
+
+
+def _claimable_family_keys(
+    catalogue: TaskCatalogue,
+    state: DailyStateStore,
+    blacklisted: Mapping[str, int],
+) -> tuple[str, ...]:
+    """Catalogue families that still have room today and can be dispatched."""
+    keys: list[str] = []
+    for spec in catalogue.allowed:
+        if spec.category not in _EXECUTORS or spec.key in blacklisted:
+            continue
+        count = _daily_count(state, spec.key)
+        if count is None or count < spec.max_per_run:
+            keys.append(spec.key)
+    return tuple(keys)
+
+
+def _badge_roster(frame: Snapshot, catalogue: TaskCatalogue) -> Roster | None:
+    """Read the badge/claim shape of one frame without navigating anywhere."""
+    try:
+        return enumerate_roster(frame, catalogue, route=DiscoveryRoute.INLINE)
+    except Exception:
+        return None
+
+
+def _badge_signature(roster: Roster | None) -> tuple[tuple[str, bool, str | None], ...] | None:
+    """A stable identity for a frame's row set, claim checks and progress badges."""
+    if roster is None:
+        return None
+    return tuple(
+        sorted(
+            (entry.key or entry.rule or normalize(entry.title), entry.claimed, entry.progress_text)
+            for entry in roster.entries
+        ),
+    )
+
+
+def _claimed_keys(roster: Roster | None) -> frozenset[str]:
+    """Families this frame shows as already claimed."""
+    if roster is None:
+        return frozenset()
+    return frozenset(entry.key or entry.rule or normalize(entry.title) for entry in roster.entries if entry.claimed)
+
+
+def _day_refresh_evidence(
+    before: Snapshot,
+    reset: ResetResult,
+    previous: DailySnapshot | None,
+    catalogue: TaskCatalogue,
+) -> tuple[str, ...]:
+    """Collect the cheap evidence that a day-boundary reload replaced the frame (#178)."""
+    evidence: list[str] = []
+    if ScreenState.LOADING.value in reset.history:
+        evidence.append('loading frame')
+    after = reset.snapshot
+    if after is None:
+        return tuple(evidence)
+    before_balance = read_coin_balance(before) if _on_coin_page(before) else None
+    after_balance = read_coin_balance(after) if _on_coin_page(after) else None
+    if before_balance is not None and after_balance is not None and before_balance != after_balance:
+        evidence.append(f'balance {before_balance:g} -> {after_balance:g}')
+    before_roster = _badge_roster(before, catalogue)
+    after_roster = _badge_roster(after, catalogue)
+    before_badges = _badge_signature(before_roster)
+    after_badges = _badge_signature(after_roster)
+    if before_badges is not None and after_badges is not None and before_badges != after_badges:
+        evidence.append('badge set changed')
+    elif previous is not None:
+        previous_done = frozenset(key for key, count in previous.completions.items() if count > 0)
+        if previous_done and _claimed_keys(after_roster) != previous_done:
+            evidence.append("badge set differs from yesterday's completions")
+    return tuple(evidence)
+
+
+def _record_day_refresh(
+    report: RunReport,
+    log: logging.Logger,
+    result: DayRefreshResult,
+    *,
+    trigger: str,
+) -> None:
+    """Put the day-boundary decision and its proof in the report and event log."""
+    report.record_recovery(
+        RecoveryRecord(
+            scope='day_boundary',
+            trigger=trigger,
+            outcome='recovered' if result.proved else 'still_failed',
+            detail=result.detail,
+            attempts=result.attempts,
+            surface=result.surface,
+        ),
+    )
+    log.log(
+        logging.INFO if result.proved else logging.WARNING,
+        '%s',
+        _event(
+            'day_refresh',
+            trigger=trigger,
+            outcome='recovered' if result.proved else 'still_failed',
+            proved=result.proved,
+            evidence=result.evidence,
+            attempts=result.attempts,
+            cold_start=result.cold_start,
+            detail=result.detail,
+        ),
+    )
+
+
+def _refresh_day_boundary(
+    context: RunContext,
+    controller: Controller,
+    report: RunReport,
+    frame: Snapshot,
+    log: logging.Logger,
+    *,
+    trigger: str,
+    on_dismiss: Callable[[DismissReport], None] | None = None,
+) -> tuple[Snapshot, DayRefreshResult]:
+    """Force the measured reload and prove the frame before the first roster read (#178).
+
+    The shortcut deep link is tried first. When it does not change the frame,
+    the optional cold start discards the process and the deep link is fired
+    again. A frame is only treated as today's when a loading frame, a changed
+    balance or a changed/different badge set proves the reload happened. Without
+    such evidence the result is ``proved=False`` and the caller must not accept
+    an all-claimed frame as an empty day.
+    """
+    local_day = context.wall_clock().astimezone(context.config.timezone).date()
+    try:
+        previous = context.state.read_day(local_day - timedelta(days=1))
+    except Exception as exc:
+        log.warning('%s', _event('day_refresh_history_failed', detail=f'{type(exc).__name__}: {exc}'))
+        previous = None
+    before_balance = read_coin_balance(frame) if _on_coin_page(frame) else None
+    reset = _reset_to_known_good(
+        context,
+        controller,
+        trigger=trigger,
+        on_dismiss=on_dismiss,
+        snapshot=frame,
+        force_reentry=True,
+    )
+    attempts = reset.attempts
+    evidence = _day_refresh_evidence(frame, reset, previous, context.catalogue)
+    cold_used = False
+    cold_error: str | None = None
+    if not evidence and context.cold_start is not None:
+        try:
+            context.cold_start()
+        except RunAborted, RunInterrupted:
+            raise
+        except Exception as exc:
+            if _is_abort_run_failure(exc):
+                raise
+            cold_error = f'{type(exc).__name__}: {exc}'
+        else:
+            cold_used = True
+            cold_reset = _reset_to_known_good(
+                context,
+                controller,
+                trigger=f'{trigger}:cold_start',
+                on_dismiss=on_dismiss,
+                snapshot=None,
+                force_reentry=True,
+            )
+            attempts += cold_reset.attempts
+            cold_evidence = _day_refresh_evidence(frame, cold_reset, previous, context.catalogue)
+            if cold_evidence:
+                reset = cold_reset
+                evidence = cold_evidence
+            elif not reset.recovered:
+                reset = cold_reset
+
+    after = reset.snapshot if reset.snapshot is not None else frame
+    after_balance = read_coin_balance(after) if _on_coin_page(after) else None
+    surface = classify_surface(after).value
+    if evidence:
+        detail = f'the day-boundary reload was proved after {attempts} shortcut attempt(s) by ' + ', '.join(evidence)
+        if cold_used:
+            detail = f'{detail} (after a cold start)'
+    else:
+        detail = (
+            'the day-boundary reload could not be proved after '
+            f'{attempts} shortcut attempt(s): no loading frame, balance change or badge change appeared'
+        )
+        if cold_used:
+            detail = f'{detail} (a cold start was tried)'
+        if cold_error is not None:
+            detail = f'{detail}; cold start failed: {cold_error}'
+    result = DayRefreshResult(
+        attempted=True,
+        proved=bool(evidence),
+        evidence=', '.join(evidence) if evidence else None,
+        detail=detail,
+        attempts=attempts,
+        cold_start=cold_used,
+        before_balance=before_balance,
+        after_balance=after_balance,
+        surface=surface,
+        snapshot=after,
+    )
+    _record_day_refresh(report, log, result, trigger=trigger)
+    if not reset.recovered:
+        raise _reset_abort(context, trigger=trigger, reset=reset)
+    return after, result
+
+
+def _with_day_refresh(
+    roster: Roster,
+    result: DayRefreshResult | None,
+    *,
+    blocked: bool = False,
+) -> Roster:
+    """Carry the day-boundary decision on the roster the report renders."""
+    if result is None and not blocked:
+        return roster
+    return replace(
+        roster,
+        day_refresh_proved=None if result is None else result.proved,
+        day_refresh_evidence=None if result is None else result.evidence,
+        day_refresh_detail=None if result is None else result.detail,
+        day_refresh_blocked=blocked,
+    )
+
+
+def _empty_day_contradiction(
+    roster: Roster,
+    state: DailyStateStore,
+    catalogue: TaskCatalogue,
+) -> bool:
+    """Whether an all-claimed frame contradicts an empty, claimable day (#178)."""
+    if not roster.entries or roster.dispatchable_entries:
+        return False
+    try:
+        current = state.snapshot()
+    except Exception:
+        return False
+    if current.run_count != 0 or current.completions:
+        return False
+    return bool(_claimable_family_keys(catalogue, state, current.blacklist))
 
 
 def _normalise_start(

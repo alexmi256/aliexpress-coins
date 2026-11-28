@@ -324,6 +324,26 @@ def test_warm_start_refuses_a_failed_launch() -> None:
         device.warm_start()
 
 
+def test_cold_start_force_stops_the_app_before_starting_it_normally() -> None:
+    sleeps: list[float] = []
+    runner = ScriptedAdbRunner(_ok(), _ok('Starting: Intent'))
+    device = AdbDevice(
+        'usb-serial',
+        runner=runner,
+        app_settle_seconds=3.0,
+        settle=sleeps.append,
+    )
+
+    started = device.cold_start()
+
+    assert started == 'Starting: Intent'
+    assert sleeps == [3.0]
+    assert runner.calls == [
+        ('adb', '-s', 'usb-serial', 'shell', 'am', 'force-stop', APP_PACKAGE),
+        ('adb', '-s', 'usb-serial', 'shell', 'am', 'start', '-n', APP_ACTIVITY),
+    ]
+
+
 def test_the_widget_route_is_refused_rather_than_guessed() -> None:
     runner = ScriptedAdbRunner()
     device = AdbDevice('usb-serial', runner=runner)

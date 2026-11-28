@@ -520,6 +520,7 @@ def _context(
     scroll_rosters: bool = False,
     start_normalisation: bool = True,
     task_recovery: bool = True,
+    first_run: bool = False,
 ) -> RunContext:
     config = replace(
         RunConfig.from_environment(
@@ -537,6 +538,11 @@ def _context(
         notify_on_empty=notify_on_empty,
     )
     the_clock = clock if clock is not None else _Clock()
+    state = DailyStateStore(config.state_dir, clock=lambda: CAPTURED_AT)
+    if not first_run:
+        # Most engine tests describe a later run on the same day. The day
+        # boundary itself is exercised by first_run=True in issue #178.
+        state.begin_run(at=CAPTURED_AT)
     return RunContext(
         config=config,
         capture=capture,
@@ -544,7 +550,7 @@ def _context(
         catalogue=catalogue,
         hygiene=hygiene if hygiene is not None else _Hygiene(),
         navigate=_Navigate(),
-        state=DailyStateStore(config.state_dir, clock=lambda: CAPTURED_AT),
+        state=state,
         controller=Controller.from_frame(_RecordingDevice(), capture.frames[0], rng=random.Random(0)),
         scroll_rosters=scroll_rosters,
         start_normalisation=start_normalisation,

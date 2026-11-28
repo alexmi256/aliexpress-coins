@@ -519,6 +519,14 @@ class Roster:
     """Catalogue families already completed today that no read of this night showed."""
     settled_families: tuple[str, ...] = ()
     """Day-state identities (keys or deny rules) that can no longer dispatch (#171)."""
+    day_refresh_proved: bool | None = None
+    """Whether the first run of the day proved its frame post-refresh (#178)."""
+    day_refresh_evidence: str | None = None
+    """The evidence that proved the day-boundary reload, if any."""
+    day_refresh_detail: str | None = None
+    """The operator-facing sentence for the day-boundary reload."""
+    day_refresh_blocked: bool = False
+    """Whether an unproved all-claimed frame was refused as today's roster (#178)."""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, 'entries', tuple(self.entries))
@@ -635,6 +643,7 @@ class Roster:
             or self.scroll_surface_unconfirmed
             or not self.rotation_confirmed
             or bool(self.unread_families)
+            or self.day_refresh_blocked
             or any(not failure.recovered for failure in self.split_failures)
         )
 
@@ -685,6 +694,11 @@ class Roster:
                 'catalogue families still claimable today were not seen in any read: '
                 + ', '.join(repr(key) for key in self.unread_families)
             )
+        if self.day_refresh_blocked:
+            problems.append(
+                'the first frame of the day could not be proved post-refresh; '
+                'an all-claimed frame is not treated as an empty day'
+            )
         if problems:
             return '; '.join(problems)
         if self.split_failures:
@@ -722,6 +736,12 @@ class Roster:
             'card_structure_failures': self.card_structure_failures,
             'card_structure_titles': list(self.card_structure_titles),
             'settled_families': list(self.settled_families),
+            'day_refresh': {
+                'proved': self.day_refresh_proved,
+                'evidence': self.day_refresh_evidence,
+                'detail': self.day_refresh_detail,
+                'blocked': self.day_refresh_blocked,
+            },
             'incomplete': self.incomplete,
             'warning': self.warning,
             'rotation': {

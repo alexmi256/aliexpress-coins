@@ -414,6 +414,16 @@ run `20261124T044513Z` (23:45 EST), and run `20261124T050459Z` (00:05 EST). The 
 at 23:25 EST and its timezone was EST (`UTC-05:00`, `America/Toronto`). The former 03:10 probe is
 retired; this bracketing settles the reset hour.
 
+The page itself does **not** necessarily reset at that boundary ✅. On 2026-11-28 the app was left on
+the coins surface overnight: the pre-run frame still showed `152 coins`, `Explore sponsored items
+6/6`, `Browse surprise items 2/2` and claimed checkmarks, while `daily-2026-11-28.json` was empty
+(`completions: {}`, `run_count: 0`). A later refresh in the same run showed the quiz available, so the
+server reset the task day but the untouched foreground page kept yesterday's badges. The runner
+therefore forces and proves its own reload on the first run of a local day (#178); a stale coins page
+is still a coins page and cannot be recognised from surface classification alone. The live
+confirmation on a real day boundary is still ⬜; the frame-level behaviour is covered by
+`tests/test_issue_178_day_boundary.py`.
+
 ## 6. Interstitials seen ✅
 
 | interstitial | trigger | exit |
