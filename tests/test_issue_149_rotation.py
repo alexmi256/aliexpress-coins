@@ -728,6 +728,43 @@ def test_the_rotation_summary_states_the_samples_and_unread_families() -> None:
     assert 'super_discounts' in text
 
 
+def test_the_rotation_summary_names_a_total_bound_with_and_without_mid_growth() -> None:
+    mid_growth = report_module._rotation_summary(
+        {
+            'rotation': {
+                'samples': 4,
+                'stable_samples': 0,
+                'union_sizes': [1, 2, 3, 4],
+                'growth': [1, 1, 1, 1],
+                'stopping_reason': 'total_sample_bound',
+                'sample_bound': 4,
+                'growing_at_bound': True,
+                'confirmed': False,
+                'unread_families': ['super_discounts'],
+            },
+        },
+    )
+    assert 'bound hit mid-growth' in mid_growth
+    assert 'new families per sample: 1 -> 1 -> 1 -> 1' in mid_growth
+
+    plain_bound = report_module._rotation_summary(
+        {
+            'rotation': {
+                'samples': 4,
+                'stable_samples': 0,
+                'union_sizes': [1, 1, 1, 1],
+                'growth': [],
+                'stopping_reason': 'total_sample_bound',
+                'sample_bound': 4,
+                'growing_at_bound': False,
+                'confirmed': False,
+            },
+        },
+    )
+    assert 'bound hit mid-growth' not in plain_bound
+    assert 'new families per sample' not in plain_bound
+
+
 def test_roster_incomplete_without_rotation_handles_a_missing_payload() -> None:
     assert engine._roster_incomplete_without_rotation(None) is False
     assert engine._roster_incomplete_without_rotation({'rotation': {'confirmed': False}}) is False

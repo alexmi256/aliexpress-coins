@@ -331,7 +331,9 @@ def test_the_observer_derives_its_cap_when_the_config_has_none(
 
     observer = engine._observer(context, report, roster)
 
-    assert observer.max_observations == 2 + context.config.max_passes + 2
+    sample_limit = engine._coverage_sample_limit(claimable_families=engine._coverage_family_count(catalogue))
+    assert observer.max_observations == 2 + sample_limit + 2
+    assert observer.max_observations == 2 + 3 + 2
 
 
 def test_the_shipped_catalogue_derives_more_than_the_old_twelve() -> None:

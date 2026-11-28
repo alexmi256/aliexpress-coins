@@ -137,11 +137,16 @@ catalogue key (normalised title for refused rows), and samples until the union c
 family still claimable today or until a bounded run of fresh samples adds no new family (#165).
 Whole-sample equality is neither necessary nor sufficient: the sheet rotates, so identical
 photographs never arrive, while a stable but small window can still omit a claimable family. The
-report names the sample count, the union size after each sample, the sample in which each family
-first appeared, and why sampling stopped. It is a fresh open, not one photograph, that may end the
-sampling; a lost surface or unreadable roster keeps the night open. A catalogue family no read saw
-is **not** silently equated with "the app had nothing": while the absence is still ambiguous it is
-`unread` and makes the roster incomplete and the night `INCOMPLETE_ROSTER`. The first carve-out is a
+total-sample backstop is derived from the number of dispatchable catalogue families, never from the
+pass or dispatch budget: those measure different work. For a large, genuinely rotating catalogue the
+honest limit is the wall-clock budget, and a backstop reached while the union is still growing is
+reported as `sample_bound_mid_growth`, not conflated with `incomplete_roster` (#177). The
+report names the sample count, the union size after each sample, how many new families each sample
+added, the sample in which each family first appeared, and why sampling stopped. It is a fresh open,
+not one photograph, that may end the sampling; a lost surface or unreadable roster keeps the night
+open. A catalogue family no read saw is **not** silently equated with "the app had nothing": while
+the absence is still ambiguous it is `unread` and makes the roster incomplete and the night
+`INCOMPLETE_ROSTER`. The first carve-out is a
 family already completed to its daily limit in the day state — its absence is expected because it
 was claimed earlier today. Those families are still named in the report as already claimed, not as
 unseen. `super_discounts` is the motivating case: run `20261126T100143Z` claimed it at 10:08Z, so its

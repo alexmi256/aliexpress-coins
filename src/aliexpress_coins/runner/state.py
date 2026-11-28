@@ -144,6 +144,9 @@ class NightOutcome(StrEnum):
     INCOMPLETE_ROSTER = 'incomplete_roster'
     """The frame proved a task row was not enumerated, so the walk is not exhaustive."""
 
+    SAMPLE_BOUND_MID_GROWTH = 'sample_bound_mid_growth'
+    """The sample backstop stopped sampling while the readable union was still growing (#177)."""
+
 
 @dataclass(frozen=True, slots=True)
 class NightRecord:

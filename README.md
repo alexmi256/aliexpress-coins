@@ -194,7 +194,11 @@ quiz, surprise items, search and notifications — lives in the executors under
   [`_night_record()`](src/aliexpress_coins/runner/engine.py) leaves `completed_night: false` if a task
   failure is still retryable or the roster was incomplete. Only an `exhausted` decision records
   `completed_night: true` through [`DailyStateStore.record_night()`](src/aliexpress_coins/runner/state.py),
-  so the scheduler does not mistake an unfinished night for success. A catalogue family that no
+  so the scheduler does not mistake an unfinished night for success. A sampling backstop derived from
+  the dispatchable catalogue families, not the pass count, is the last resort; if it cuts a union that
+  was still growing, the night is recorded as `sample_bound_mid_growth` instead of an incomplete
+  read, and the wall-clock budget remains the real limit for a large rotating catalogue (#177). A
+  catalogue family that no
   complete read has shown stays `unread` until `AECOINS_FAMILY_DORMANCY_DAYS` consecutive days
   (default 7, floor 3) prove it is not being offered; then it is reported as `not_offered`, named in
   the day state, and the night may finish. The everyday read still catches a return, and a dormant
