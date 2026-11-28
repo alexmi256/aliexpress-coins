@@ -96,6 +96,22 @@ def _recorded_sheet() -> Roster:
     return replace(sheet, scroll_count=2, scroll_attempts=2)
 
 
+def _surprise_roster() -> Roster:
+    frame = _snapshot(
+        _box('Coins boost', 100, 100, 500, 150),
+        _box('Browse surprise items', 100, 260, 800, 300),
+        _box('Tap 3 items on this page', 100, 305, 900, 335),
+        _box('GO', 980, 280, 1040, 320),
+    )
+    return replace(
+        enumerate_roster(frame, CATALOGUE, route=DiscoveryRoute.BOOST),
+        surface_variant=Surface.BOOST_PAGE,
+        routes_taken=(SurfaceRoute.SHORTCUT,),
+        scroll_count=2,
+        scroll_attempts=2,
+    )
+
+
 def _rotation(report: Any) -> dict[str, Any]:
     return cast(dict[str, Any], cast(dict[str, Any], report.roster)['rotation'])
 
@@ -135,6 +151,8 @@ def test_the_three_recorded_viewports_are_one_complete_sheet_without_surprise() 
     keys = {entry.key for entry in sheet.allowed_entries if entry.key is not None}
     assert {'recently_viewed', 'shopping_credits_checkin', 'notifications'} <= keys
     assert 'surprise_items' not in keys
+    # A top-screen-only frame is not evidence about the rows below the fold.
+    assert _viewport_roster(0).enumeration_complete is False
 
 
 @pytest.mark.parametrize(
@@ -199,6 +217,62 @@ def test_a_completed_family_absent_from_a_complete_sheet_is_no_more_rounds(
     assert 'no more rounds offered today' in line
     assert 'surprise_items' in line
     assert 'claimable but unseen' not in line
+
+
+@pytest.mark.slow
+def test_a_single_top_viewport_cannot_withdraw_a_family(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sheet = _viewport_roster(0)
+    assert sheet.enumeration_complete is False
+    context = _context_for(tmp_path, monkeypatch, sheet)
+    _late_run(context, sheet)
+
+    report = engine.run_once(context)
+
+    rotation = _rotation(report)
+    assert rotation['no_more_rounds_families'] == []
+    assert 'surprise_items' in cast(list[str], rotation['unread_families'])
+    assert context.state.snapshot().completed_night is False
+
+
+@pytest.mark.slow
+def test_a_family_completed_during_the_run_then_withdrawn_is_no_more_rounds(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    initial = _surprise_roster()
+    withdrawn = replace(_viewport_roster(0), scroll_count=2, scroll_attempts=2)
+    assert initial.enumeration_complete is True
+    assert withdrawn.enumeration_complete is True
+    _surface(monkeypatch, initial, _viewport_frame(2))
+    context = _context(
+        tmp_path,
+        capture=_Capture(_viewport_frame(2), _coin_frame()),
+        catalogue=CATALOGUE,
+        corpus=CORPUS,
+        max_tasks=1,
+    )
+    scripted = _ScriptedObserver(
+        initial,
+        [_observation(1, initial), *(_observation(index, withdrawn) for index in range(2, 8))],
+    )
+    monkeypatch.setattr(engine, '_observe', lambda *args, **kwargs: scripted.observe())
+    context.observer = cast(Any, scripted)
+    _seed_other_families(context, CATALOGUE, initial, keep={'surprise_items'})
+
+    def dispatch(_context: RunContext, _controller: Controller, entry: Any) -> EngineResult:
+        _context.state.record(entry.key or '')
+        return EngineResult('completed', 'progress_badge', 'the row moved', True, {'key': entry.key})
+
+    monkeypatch.setattr(engine, '_dispatch_entry', dispatch)
+
+    report = engine.run_once(context)
+
+    rotation = _rotation(report)
+    assert rotation['no_more_rounds_families'] == ['surprise_items']
+    assert rotation['offered_unclaimed_families'] == []
 
 
 @pytest.mark.slow

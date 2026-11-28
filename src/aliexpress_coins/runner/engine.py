@@ -1691,6 +1691,11 @@ def run_once(
             final_roster = merge_rosters(union_roster, latest_roster) if latest_roster is not None else union_roster
             if final_roster is not None:
                 final_roster = _with_day_refresh(final_roster, day_refresh, blocked=day_refresh_blocked)
+                # The latest readable sheet decides what is offered and what was
+                # withdrawn; the union is only the dispatch candidate set. Using
+                # the union here would keep a row that a later complete sheet
+                # already omitted, and report it as an unclaimed failure (#181).
+                classification_roster = latest_roster if latest_roster is not None else final_roster
                 complete_enumeration = coverage.enumerated() and not final_roster.incomplete
                 required = _claimable_coverage_keys(
                     context.catalogue,
@@ -1698,7 +1703,7 @@ def run_once(
                     blacklist,
                     family_store,
                     log,
-                    roster=final_roster,
+                    roster=classification_roster,
                     complete_enumeration=complete_enumeration,
                 )
                 if coverage.stop_reason in {'not_started', 'run_ended'}:
@@ -1706,14 +1711,14 @@ def run_once(
                 stable = coverage.samples >= MIN_COVERAGE_SAMPLES and coverage.stable_samples >= COVERAGE_STALE_SAMPLES
                 read_trustworthy = coverage.assessed(required) and not final_roster.incomplete
                 no_more_rounds = _no_more_rounds_keys(
-                    final_roster,
+                    classification_roster,
                     context.catalogue,
                     context.state,
                     blacklist,
                     complete_enumeration=complete_enumeration,
                 )
                 offered_unclaimed = _offered_unclaimed_keys(
-                    final_roster,
+                    classification_roster,
                     context.catalogue,
                     context.state,
                     blacklist,

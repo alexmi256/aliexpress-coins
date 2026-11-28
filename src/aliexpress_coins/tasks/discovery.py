@@ -637,12 +637,15 @@ class Roster:
         """Whether the boost sheet was read to its last row without a bad card (#181).
 
         This is the read's own proof, not the night's: rotation coverage and the
-        day state are separate questions. An unreadable row, an unassigned GO,
-        a lost surface, the scroll bound, or the empty-list load fault all mean
-        the union is not a complete enumeration and absence proves nothing.
+        day state are separate questions. A successful scroll read is required:
+        a single top-of-sheet frame cannot prove the rows below the fold are
+        absent. An unreadable row, an unassigned GO, a lost surface, the scroll
+        bound, or the empty-list load fault likewise means the union is not a
+        complete enumeration and absence proves nothing.
         """
         return (
             self.surface_variant is Surface.BOOST_PAGE
+            and self.scroll_attempts > 0
             and self.unreadable_count == 0
             and self.card_structure_failures == 0
             and self.unassigned_action_count == 0
