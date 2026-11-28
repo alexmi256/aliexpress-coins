@@ -263,6 +263,22 @@ class AdbDevice:
             self._settle(self._app_settle_seconds)
         return started.strip()
 
+    def cold_start(self) -> str:
+        """Force-stop then start the app, so a stale foreground page is discarded.
+
+        The day-boundary refresh uses this only when the shortcut deep link did
+        not change the frame (#178). It is deliberately not part of ordinary
+        navigation: a cold deep link can render the documented empty boost list,
+        so the caller starts the app first and fires the route afterwards.
+        """
+        self._shell(
+            'am',
+            'force-stop',
+            APP_PACKAGE,
+            why='discard a stale foreground page at the day boundary',
+        )
+        return self.warm_start()
+
     def check_connected(self) -> None:
         """Prove the serial still answers; used when a mid-run capture fails."""
         state, detail = self._state()
