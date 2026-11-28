@@ -4821,7 +4821,10 @@ def _day_refresh_evidence(
     if cleared:
         evidence.append('claimed badge cleared on ' + ', '.join(repr(key) for key in cleared))
     if previous is not None:
-        previous_done = frozenset(key for key, count in previous.completions.items() if count > 0)
+        limits = {spec.key: spec.max_per_run for spec in catalogue.allowed}
+        previous_done = frozenset(
+            key for key, count in previous.completions.items() if key in limits and count >= limits[key]
+        )
         cleared_yesterday = sorted((visible & previous_done) - after_claimed)
         if cleared_yesterday:
             evidence.append(

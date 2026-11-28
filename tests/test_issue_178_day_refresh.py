@@ -142,6 +142,19 @@ def test_a_rotated_out_family_and_an_unreadable_after_read_are_not_evidence(
     assert engine._day_refresh_evidence(stale, unreadable, previous, catalogue) == ()
 
 
+def test_a_partial_repeatable_completion_is_not_a_claimed_badge(
+    catalogue: TaskCatalogue,
+) -> None:
+    unchanged = _boost_frame('sponsored_items')
+    previous = DailySnapshot(
+        day=CAPTURED_AT.date() - timedelta(days=1),
+        completions={'sponsored_items': 1},
+    )
+    reset = ResetResult(True, 1, 'unchanged', snapshot=unchanged, history=('page',))
+
+    assert engine._day_refresh_evidence(unchanged, reset, previous, catalogue) == ()
+
+
 def test_an_unreadable_previous_day_is_reported_not_fatal(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
