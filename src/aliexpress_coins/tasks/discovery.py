@@ -89,6 +89,7 @@ from aliexpress_coins.tasks.errors import RosterLogError
 from aliexpress_coins.tasks.families import FamilyEvidence
 from aliexpress_coins.tasks.surface import (
     BOOST_MARKER,
+    BOOST_MARKERS,
     EMPTY_BOOST_MARKER,
     STREAK_CARD_HEIGHT_RATIO,
     STREAK_CONTROL_LABELS,
@@ -101,10 +102,12 @@ from aliexpress_coins.tasks.surface import (
     has_task_rows,
     is_boost_page,
     is_empty_boost,
+    is_inline_summary,
 )
 
 __all__ = [
     'BOOST_MARKER',
+    'BOOST_MARKERS',
     'DEFAULT_BOOST_INTERVAL',
     'DEFAULT_BOOST_TIMEOUT',
     'DEFAULT_OBSERVATION_CAP',
@@ -134,21 +137,31 @@ __all__ = [
     'enumerate_roster',
     'is_boost_page',
     'is_empty_boost',
+    'is_inline_summary',
+    'merge_orphan_known_titles',
     'merge_rosters',
     'observe_roster',
     'open_boost_list',
+    'orphan_subtitle_patterns',
     'read_roster_log',
     'wait_for_coin_page',
 ]
 
 EARN_MORE_LABEL = 'Earn more'
-"""The control that opens the full task list from the coin page."""
+"""The control that opens the full task list from the coin page.
+
+The 2026-11-29 inline summary renders it as ``Earn more >``; the fuzzy lookup
+matches the label without treating the chevron as part of the name (#183).
+"""
 
 DEFAULT_BOOST_TIMEOUT = 30.0
 """How long to wait for the boost destination after tapping ``Earn more``."""
 
 DEFAULT_BOOST_INTERVAL = 1.0
 """How often to capture while waiting for the boost destination."""
+
+BOOST_HEADER_NAMES = ' or '.join(repr(marker) for marker in BOOST_MARKERS)
+"""The measured sheet headers, named in one failure sentence."""
 
 BOOST_RETAP_STABLE_POLLS = 2
 """Consecutive post-tap frames that must match the pre-tap frame before re-tapping.
@@ -260,6 +273,40 @@ class RosterEntry:
     def allowed(self) -> bool:
         """Whether the catalogue allows this row."""
         return self.decision.allowed
+
+    @property
+    def surface_label(self) -> str:
+        """The label the surface actually printed for this row.
+
+        This is the only label an executor may search for. The catalogue's
+        patterns describe the same family but are not guaranteed to be the
+        rendered copy (the 2026-11-29 sheet changed row wording), and a
+        hard-coded title is exactly how an executor ends up looking for a
+        title the surface does not use (issue #183).
+        """
+        return self.title
+
+    @property
+    def match_labels(self) -> tuple[str, ...]:
+        """Labels an executor may use when relocating this row on a frame.
+
+        The surface's own label comes first. The catalogue's patterns follow as
+        aliases, so an executor still finds its family when a layout changes the
+        row copy without changing what the task is. Duplicates are collapsed by
+        the matching layer's normalisation.
+        """
+        labels: list[str] = [self.title]
+        if self.spec is not None:
+            labels.extend(self.spec.label_patterns)
+        seen: set[str] = set()
+        unique: list[str] = []
+        for label in labels:
+            identity = normalize(label)
+            if not identity or identity in seen:
+                continue
+            seen.add(identity)
+            unique.append(label)
+        return tuple(unique)
 
     @property
     def denied(self) -> bool:
@@ -523,6 +570,13 @@ class Roster:
     """Catalogue families already completed today that no read of this night showed."""
     settled_families: tuple[str, ...] = ()
     """Day-state identities (keys or deny rules) that can no longer dispatch (#171)."""
+    inline_summary: bool = False
+    """Whether this read is the new four-row `Daily coins` summary (issue #183).
+
+    The summary is an entry point, never a dispatch source: its rows were
+    dispatched in the measured run and both executors failed because the rows
+    were not task surfaces.
+    """
     day_refresh_proved: bool | None = None
     """Whether the first run of the day proved its frame post-refresh (#178)."""
     day_refresh_evidence: str | None = None
@@ -609,7 +663,13 @@ class Roster:
 
     @property
     def dispatchable_entries(self) -> tuple[RosterEntry, ...]:
-        """Every row that is both allowed and has an action to tap."""
+        """Every row that is both allowed and has an action to tap.
+
+        A read of the new inline summary has no dispatchable rows even when its
+        lines carry an action: the surface is an entry point (issue #183).
+        """
+        if self.inline_summary:
+            return ()
         return tuple(entry for entry in self.entries if entry.dispatchable)
 
     @property
@@ -673,6 +733,7 @@ class Roster:
             or self.scroll_surface_unconfirmed
             or not self.rotation_confirmed
             or bool(self.unread_families)
+            or self.inline_summary
             or self.day_refresh_blocked
             or any(not failure.recovered for failure in self.split_failures)
         )
@@ -729,6 +790,11 @@ class Roster:
                 'the first frame of the day could not be proved post-refresh; '
                 'an all-claimed frame is not treated as an empty day'
             )
+        if self.inline_summary:
+            problems.append(
+                'the coin page showed the four-row Daily coins summary; it is an entry point, '
+                'not a dispatch source, so the list must come from the Earn more coins sheet'
+            )
         if problems:
             return '; '.join(problems)
         if self.split_failures:
@@ -766,6 +832,7 @@ class Roster:
             'card_structure_failures': self.card_structure_failures,
             'card_structure_titles': list(self.card_structure_titles),
             'settled_families': list(self.settled_families),
+            'inline_summary': self.inline_summary,
             'day_refresh': {
                 'proved': self.day_refresh_proved,
                 'evidence': self.day_refresh_evidence,
@@ -1716,12 +1783,14 @@ def open_boost_list(
     logger: logging.Logger | None = None,
     on_dismiss: Callable[[DismissReport], None] | None = None,
 ) -> BoostList:
-    """Open ``Earn more`` and wait for the ``Coins boost`` destination.
+    """Open ``Earn more`` and wait for the boost destination.
 
-    The initial frame is the coin page. If ``Earn more`` is not there after the
-    page has stopped loading and any popup has been swept, the same frame is
-    returned with :attr:`DiscoveryRoute.INLINE`; no tap is issued and no
-    exception is raised. Otherwise the label is tapped through
+    The destination header is either ``Coins boost`` (before 2026-11-29) or
+    ``Earn more coins`` (from 2026-11-29); both are accepted so a staged rollout
+    keeps working (#183). The initial frame is the coin page. If ``Earn more``
+    is not there after the page has stopped loading and any popup has been
+    swept, the same frame is returned with :attr:`DiscoveryRoute.INLINE`; no tap
+    is issued and no exception is raised. Otherwise the label is tapped through
     :class:`Controller`, any popup seen on the way is closed with
     :func:`~aliexpress_coins.control.popups.dismiss_after`, and capture is
     polled until the boost marker and the same non-empty task set are visible
@@ -1814,10 +1883,17 @@ def open_boost_list(
 
     earn_more = find_text(initial, EARN_MORE_LABEL)
     if earn_more is None:
+        if is_inline_summary(initial):
+            detail = (
+                f'{EARN_MORE_LABEL!r} is absent from the four-row Daily coins summary; '
+                'that page is an entry point, not a dispatch source'
+            )
+        else:
+            detail = f'{EARN_MORE_LABEL!r} is absent; using the inline task rows on the coin page'
         return BoostList(
             snapshot=initial,
             route=DiscoveryRoute.INLINE,
-            detail=f'{EARN_MORE_LABEL!r} is absent; using the inline task rows on the coin page',
+            detail=detail,
             classification=initial_classification,
             dismiss=dismiss,
         )
@@ -1825,7 +1901,7 @@ def open_boost_list(
     sweep_corpus = _without_destination_family(corpus)
     tap = controller.tap_box(
         earn_more.box,
-        why=f'open the {BOOST_MARKER} task list',
+        why='open the boost task list',
         label=EARN_MORE_LABEL,
     )
     # The navigation budget starts when the navigation does. Sharing the
@@ -1863,7 +1939,7 @@ def open_boost_list(
             if now >= deadline:
                 seen = ' -> '.join(item.classification.state.value for item in observations)
                 raise StateTimeout(
-                    f'{BOOST_MARKER!r} was not observed within {timeout:g}s after tapping '
+                    f'{BOOST_HEADER_NAMES} was not observed within {timeout:g}s after tapping '
                     f'{EARN_MORE_LABEL!r} (taps={2 if retap is not None else 1}, last={classification.describe()}; '
                     f'history={seen})',
                 )
@@ -1940,7 +2016,7 @@ def open_boost_list(
                 ):
                     retap = controller.tap_box(
                         retry_target.box,
-                        why=f'retry opening the {BOOST_MARKER} task list; the first tap left the coin page unchanged',
+                        why='retry opening the boost task list; the first tap left the coin page unchanged',
                         label=EARN_MORE_LABEL,
                     )
                     retap_difference = difference
@@ -1975,7 +2051,7 @@ def open_boost_list(
         if now >= deadline:
             seen = ' -> '.join(item.classification.state.value for item in observations)
             raise StateTimeout(
-                f'{BOOST_MARKER!r} was not observed within {timeout:g}s after tapping '
+                f'{BOOST_HEADER_NAMES} was not observed within {timeout:g}s after tapping '
                 f'{EARN_MORE_LABEL!r} (taps={2 if retap is not None else 1}, last={classification.describe()}; '
                 f'history={seen})',
             )
@@ -2030,6 +2106,13 @@ def enumerate_roster(
             split_failures.append(failure)
 
     tolerance = row_tolerance(snapshot.boxes, snapshot.geometry)
+    expanded = merge_orphan_known_titles(
+        snapshot,
+        expanded,
+        action_labels,
+        tolerance,
+        subtitle_patterns=orphan_subtitle_patterns(catalogue),
+    )
     cluster_of = _cluster_index(snapshot)
     cluster_rows = _rows_by_cluster(expanded, cluster_of)
     streak_entry, streak_rows = _streak_roster_entry(snapshot, expanded, catalogue, action_labels)
@@ -2132,6 +2215,7 @@ def enumerate_roster(
         card_structure_titles=tuple(card_failure_titles),
         card_structure_keys=tuple(card_failure_keys),
         settled_families=tuple(settled_families),
+        inline_summary=is_inline_summary(snapshot),
     )
 
 
@@ -2511,6 +2595,7 @@ def _merge_frame_rosters(rosters: Sequence[Roster]) -> Roster:
         card_structure_titles=card_titles,
         card_structure_keys=card_keys,
         settled_families=settled,
+        inline_summary=any(roster.inline_summary for roster in rosters),
     )
 
 
@@ -2660,8 +2745,8 @@ def _task_signature(snapshot: Snapshot) -> tuple[tuple[str, str, tuple[int, int]
 
 def _arrival_detail(snapshot: Snapshot) -> str:
     if is_empty_boost(snapshot):
-        return f'{BOOST_MARKER!r} is empty ({EMPTY_BOOST_MARKER!r}); report nothing available'
-    return f'{EARN_MORE_LABEL!r} opened the {BOOST_MARKER!r} task list'
+        return f'{BOOST_HEADER_NAMES} sheet is empty ({EMPTY_BOOST_MARKER!r}); report nothing available'
+    return f'{EARN_MORE_LABEL!r} opened the boost task list ({BOOST_HEADER_NAMES})'
 
 
 def _cluster_split_failures(
@@ -2719,6 +2804,78 @@ def _whole_known_title(text: str) -> str | None:
         if similarity(title, text) >= 0.9:
             return title
     return None
+
+
+def orphan_subtitle_patterns(catalogue: TaskCatalogue) -> dict[str, tuple[str, ...]]:
+    """Map each measured task title to its catalogue subtitle aliases."""
+    hints: dict[str, tuple[str, ...]] = {}
+    for title in TASK_TITLES:
+        decision = catalogue.decide(title)
+        patterns: tuple[str, ...] = ()
+        if decision.spec is not None:
+            patterns = decision.spec.label_patterns
+        elif decision.rule is not None:
+            try:
+                patterns = catalogue.denied_by_key(decision.rule).label_patterns
+            except KeyError:  # pragma: no cover - decide() only returns catalogue keys
+                patterns = ()
+        hints[title] = tuple(pattern for pattern in patterns if normalize(pattern) != normalize(title))
+    return hints
+
+
+def merge_orphan_known_titles(
+    snapshot: Snapshot,
+    rows: Sequence[Row],
+    action_labels: Sequence[str],
+    tolerance: float,
+    *,
+    subtitle_patterns: Mapping[str, Sequence[str]] | None = None,
+) -> list[Row]:
+    """Rejoin a task title that the action band split from its own card.
+
+    The 2026-11-29 sheet renders taller rows: the title-to-``GO`` centre gap is
+    about 115 px while the frame-derived band is 112.5 px, so the title is left
+    in its own action-less row and the button row names only the subtitle
+    (issue #183).
+
+    A merge is allowed only when the two rows came from one raw OCR card and the
+    lower row carries one of that title's catalogue subtitle aliases. Proximity
+    alone is not evidence: a known title whose control failed to render must not
+    borrow the next task row's button, or default-deny could be bypassed.
+    """
+    cluster_of = _cluster_index(snapshot)
+    hints = subtitle_patterns or {}
+    merged: list[Row] = []
+    index = 0
+    while index < len(rows):
+        row = rows[index]
+        title = _whole_known_title(row.text)
+        following = rows[index + 1] if index + 1 < len(rows) else None
+        same_card = (
+            following is not None
+            and _cluster_identity(row, cluster_of) is not None
+            and _cluster_identity(row, cluster_of) == _cluster_identity(following, cluster_of)
+        )
+        has_subtitle = following is not None and any(
+            normalize(pattern) in normalize(following.text) for pattern in hints.get(title or '', ())
+        )
+        if (
+            find_action_in_row(row, action_labels) is None
+            and title is not None
+            and title in TASK_TITLES
+            and following is not None
+            and find_action_in_row(following, action_labels) is not None
+            and following.top - row.bottom <= tolerance
+            and not any(_whole_known_title(box.text) is not None for box in following.boxes)
+            and same_card
+            and has_subtitle
+        ):
+            merged.append(Row((*row.boxes, *following.boxes)))
+            index += 2
+            continue
+        merged.append(row)
+        index += 1
+    return merged
 
 
 def _split_known_title_row(
@@ -3231,8 +3388,13 @@ def _is_reward_text(text: str) -> bool:
 
 
 def _without_destination_family(corpus: PopupCorpus) -> PopupCorpus:
-    """Remove the family that would close the boost destination itself."""
-    families = tuple(family for family in corpus.families if family.anchor != BOOST_MARKER)
+    """Remove the family that would close the boost destination itself.
+
+    It is named by family rather than by its anchor so a renamed sheet header
+    (``Coins boost`` -> ``Earn more coins``) cannot make the sweep close the
+    list it just opened (issue #183).
+    """
+    families = tuple(family for family in corpus.families if family.family != 'coins_boost_sheet')
     if len(families) == len(corpus.families):
         return corpus
     return replace(corpus, families=families)

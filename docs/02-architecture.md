@@ -65,7 +65,7 @@ autouse guards in `tests/conftest.py` that forbid real sockets and process spawn
 acquire run.lock → timezone check → hygiene (wake, keyguard check, portrait lock, stayon)
   → warm start FirstActivity (~10 s settle) → shortcut deep link → popup sweep
   → read balance-before [shots/balance-before.{png,json}]
-  → open Coins boost ("Earn more"; warm re-entry if empty_boost) → enumerate roster
+  → open the boost sheet ("Earn more"; `Coins boost` or `Earn more coins`; warm re-entry if empty_boost) → enumerate roster
   → claim daily sign-ins (streak Collect + boost Daily check-in)
   → select next row by category cost/key/title → DispatchGate → budget/daily-limit check
   → executor (failure frames observed inside the safety seam) → verify → roster diff

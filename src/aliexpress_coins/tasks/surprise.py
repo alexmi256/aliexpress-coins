@@ -76,7 +76,6 @@ from aliexpress_coins.tasks.dispatch import authorization_of
 from aliexpress_coins.tasks.errors import TaskError
 from aliexpress_coins.tasks.shortcut import DEFAULT_ROW_SETTLE_TIMEOUT, ROW_SCROLL_FRACTION, ROW_SWIPE_DURATION_MS
 from aliexpress_coins.tasks.surface import (
-    BOOST_MARKER,
     COIN_PAGE_MARKERS,
     REDEEM_MARKER,
     RouteFirer,
@@ -85,6 +84,7 @@ from aliexpress_coins.tasks.surface import (
     is_boost_page,
     is_coin_store,
     is_product_detail,
+    is_task_surface,
 )
 
 __all__ = [
@@ -1020,7 +1020,11 @@ def run_surprise_task(
             logger=log,
         )
 
-    row, action, fresh_badge = find_task_row(frame, entry.title)
+    row, action, fresh_badge = find_task_row(
+        frame,
+        entry.surface_label,
+        subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
+    )
     badge = fresh_badge if fresh_badge is not None else entry.progress
     badge_before = badge
     if row is None or action is None:
@@ -1170,6 +1174,8 @@ def run_surprise_task(
                 current,
                 round_index,
                 spec=spec,
+                row_label=entry.surface_label,
+                subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
                 task_tried=task_tried,
                 templates=templates,
                 navigate=navigate,
@@ -1322,6 +1328,7 @@ def run_surprise_task(
                 entry.title,
                 badge_before,
                 completed_rounds,
+                subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
                 snapshot=return_state.snapshot,
                 timeout=badge_timeout,
                 interval=interval,
@@ -1437,6 +1444,8 @@ def _run_round(
     index: int,
     *,
     spec: AllowedTaskSpec,
+    row_label: str = SURPRISE_TITLE,
+    subtitle_patterns: Sequence[str] = (),
     task_tried: _TriedTiles,
     templates: TemplateStore | None,
     arrival_timeout: float,
@@ -1695,6 +1704,8 @@ def _run_round(
                     navigate,
                     current,
                     spec=spec,
+                    row_label=row_label,
+                    subtitle_patterns=subtitle_patterns,
                     templates=templates,
                     route=route,
                     arrival_timeout=arrival_timeout,
@@ -1861,6 +1872,8 @@ def _reenter_grid(
     snapshot: Snapshot,
     *,
     spec: AllowedTaskSpec,
+    row_label: str = SURPRISE_TITLE,
+    subtitle_patterns: Sequence[str] = (),
     templates: TemplateStore | None,
     route: SurfaceRoute,
     arrival_timeout: float,
@@ -1922,7 +1935,7 @@ def _reenter_grid(
     current = returned.snapshot
     if contains_text(current, REDEEM_MARKER):
         return current, REDEEM_INTERSTITIAL
-    row, action, _ = find_task_row(current, SURPRISE_TITLE)
+    row, action, _ = find_task_row(current, row_label, subtitle_patterns=subtitle_patterns)
     if row is None or action is None:
         try:
             boost = open_boost_list(
@@ -1948,7 +1961,7 @@ def _reenter_grid(
         if boost.retap is not None:
             taps.append(boost.retap)
         current = boost.snapshot
-        row, action, _ = find_task_row(current, SURPRISE_TITLE)
+        row, action, _ = find_task_row(current, row_label, subtitle_patterns=subtitle_patterns)
         if row is None or action is None:
             # The boost sheet scrolls and rotates; the row may be below the
             # first viewport even when the app still offers it. Search with the
@@ -1969,7 +1982,7 @@ def _reenter_grid(
                 search = scroll_until_found(
                     controller,
                     lambda: _capture(capture),
-                    lambda frame: find_task_row(frame, SURPRISE_TITLE)[1],
+                    lambda frame: find_task_row(frame, row_label, subtitle_patterns=subtitle_patterns)[1],
                     initial=current,
                     viewport_fraction=ROW_SCROLL_FRACTION,
                     after_swipe=_wait_for_sheet,
@@ -1991,10 +2004,10 @@ def _reenter_grid(
                 )
                 if not stable.timed_out:
                     current = stable.frame
-                    row, action, _ = find_task_row(current, SURPRISE_TITLE)
+                    row, action, _ = find_task_row(current, row_label, subtitle_patterns=subtitle_patterns)
 
     if row is None or action is None:
-        _warn_grid_reentry(logger, spec.key, f'{SURPRISE_TITLE!r} is not on the returned task surface')
+        _warn_grid_reentry(logger, spec.key, f'{row_label!r} is not on the returned task surface')
         return None, None
 
     taps.append(
@@ -2197,6 +2210,7 @@ def _recheck_badge(
     before: ProgressBadge | None,
     advanced: int,
     *,
+    subtitle_patterns: Sequence[str] = (),
     snapshot: Snapshot | None,
     timeout: float,
     interval: float,
@@ -2212,7 +2226,7 @@ def _recheck_badge(
     partial inline coin page is not proof either way.
     """
     current = snapshot if snapshot is not None else _capture(capture)
-    observed = _row_badge(current, title)
+    observed = _row_badge(current, title, subtitle_patterns=subtitle_patterns)
     if before is None:
         return current, observed
     expected = min(before.completed + advanced, before.total)
@@ -2221,12 +2235,17 @@ def _recheck_badge(
         remaining = deadline - clock()
         sleep(min(interval, max(0.0, remaining)))
         current = _capture(capture)
-        observed = _row_badge(current, title)
+        observed = _row_badge(current, title, subtitle_patterns=subtitle_patterns)
     return current, observed
 
 
-def _row_badge(snapshot: Snapshot, title: str) -> ProgressBadge | None:
-    _, _, badge = find_task_row(snapshot, title)
+def _row_badge(
+    snapshot: Snapshot,
+    title: str,
+    *,
+    subtitle_patterns: Sequence[str] = (),
+) -> ProgressBadge | None:
+    _, _, badge = find_task_row(snapshot, title, subtitle_patterns=subtitle_patterns)
     return badge
 
 
@@ -2524,7 +2543,7 @@ def _sweep(
 
 def _without_boost_sheet(corpus: PopupCorpus) -> PopupCorpus:
     """Never let a sweep close the task list the run was opened from."""
-    families = tuple(family for family in corpus.families if family.anchor != BOOST_MARKER)
+    families = tuple(family for family in corpus.families if family.family != 'coins_boost_sheet')
     if len(families) == len(corpus.families):
         return corpus
     return replace(corpus, families=families)
@@ -2543,7 +2562,8 @@ def _allowed_spec(entry: RosterEntry) -> AllowedTaskSpec:
 
 
 def _is_task_surface(snapshot: Snapshot) -> bool:
-    return is_boost_page(snapshot) or _is_coin_page(snapshot)
+    """Whether a frame is a dispatchable list, not the entry-point summary."""
+    return is_task_surface(snapshot)
 
 
 def _is_coin_page(snapshot: Snapshot) -> bool:

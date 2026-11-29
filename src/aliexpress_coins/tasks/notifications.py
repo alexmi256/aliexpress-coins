@@ -69,6 +69,7 @@ from aliexpress_coins.tasks.surface import (
     has_task_rows,
     is_boost_page,
     is_empty_boost,
+    is_task_surface,
 )
 from aliexpress_coins.transport import AdbRunner, SubprocessAdbRunner
 
@@ -726,7 +727,15 @@ def run_notifications_task(
                 grant_attempted=grant_attempted,
             )
 
-    if grant_attempted and (not _is_task_surface(current) or find_task_row(current, entry.title)[0] is None):
+    if grant_attempted and (
+        not _is_task_surface(current)
+        or find_task_row(
+            current,
+            entry.surface_label,
+            subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
+        )[0]
+        is None
+    ):
         permission_after = _probe(permission_probe, log)
         if (
             permission_after is not None
@@ -789,7 +798,11 @@ def run_notifications_task(
             classification=final_classification,
         )
 
-    row, action, _badge = find_task_row(current, entry.title)
+    row, action, _badge = find_task_row(
+        current,
+        entry.surface_label,
+        subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
+    )
     if row is None:
         return _finish_unavailable(
             controller,
@@ -918,6 +931,7 @@ def run_notifications_task(
             navigate,
             entry.title,
             current,
+            subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
             templates=templates,
             route=route,
             load_timeout=load_timeout,
@@ -1343,6 +1357,7 @@ def _verify_row(
     title: str,
     frame: Snapshot,
     *,
+    subtitle_patterns: Sequence[str] = (),
     templates: TemplateStore | None,
     route: SurfaceRoute,
     load_timeout: float,
@@ -1360,7 +1375,7 @@ def _verify_row(
     classification = classify(frame)
     screen = classify_notification_screen(frame, classification=classification)
     if classification.state is ScreenState.PAGE or _is_trusted_page(frame, screen, corpus):
-        first = _row_verdict(frame, title, trusted=False)
+        first = _row_verdict(frame, title, trusted=False, subtitle_patterns=subtitle_patterns)
         if first.decisive:
             return first, None, None
 
@@ -1401,7 +1416,12 @@ def _verify_row(
         )
 
     trusted = _trusted_surface(opened)
-    verdict = _row_verdict(opened.snapshot, title, trusted=trusted)
+    verdict = _row_verdict(
+        opened.snapshot,
+        title,
+        trusted=trusted,
+        subtitle_patterns=subtitle_patterns,
+    )
     if _on_coin_page(opened.snapshot):
         return verdict, opened.dismiss, None
 
@@ -1433,9 +1453,15 @@ class _Verdict:
     detail: str
 
 
-def _row_verdict(snapshot: Snapshot, title: str, *, trusted: bool) -> _Verdict:
+def _row_verdict(
+    snapshot: Snapshot,
+    title: str,
+    *,
+    trusted: bool,
+    subtitle_patterns: Sequence[str] = (),
+) -> _Verdict:
     """Turn one frame into a completion verdict, strongest signal first."""
-    row, action, _badge = find_task_row(snapshot, title)
+    row, action, _badge = find_task_row(snapshot, title, subtitle_patterns=subtitle_patterns)
     if row is None:
         if trusted and is_boost_page(snapshot) and has_task_rows(snapshot):
             return _Verdict('row_gone', True, f'{title!r} is gone from the populated boost list')
@@ -1454,7 +1480,7 @@ def _trusted_surface(opened: BoostList) -> bool:
 
 def _is_task_surface(snapshot: Snapshot) -> bool:
     """Whether a frame is the task list the roster was read from."""
-    return is_boost_page(snapshot) or _on_coin_page(snapshot)
+    return is_task_surface(snapshot)
 
 
 def _is_trusted_page(snapshot: Snapshot, screen: NotificationScreen, corpus: PopupCorpus) -> bool:

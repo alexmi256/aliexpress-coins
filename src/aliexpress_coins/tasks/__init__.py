@@ -49,6 +49,7 @@ from aliexpress_coins.tasks.discovery import (
     enumerate_roster,
     is_boost_page,
     is_empty_boost,
+    is_inline_summary,
     observe_roster,
     open_boost_list,
     read_roster_log,
@@ -61,6 +62,7 @@ from aliexpress_coins.tasks.surface import (
     Surface,
     SurfaceRoute,
     classify_surface,
+    is_task_surface,
 )
 
 __all__ = [
@@ -100,6 +102,8 @@ __all__ = [
     'enumerate_roster',
     'is_boost_page',
     'is_empty_boost',
+    'is_inline_summary',
+    'is_task_surface',
     'load_task_catalogue',
     'observe_roster',
     'open_boost_list',

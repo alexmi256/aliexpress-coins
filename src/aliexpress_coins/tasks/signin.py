@@ -61,7 +61,6 @@ from aliexpress_coins.tasks.catalogue import DispatchAuthorization, TaskCategory
 from aliexpress_coins.tasks.discovery import DiscoveryRoute, open_boost_list
 from aliexpress_coins.tasks.errors import TaskError
 from aliexpress_coins.tasks.surface import (
-    BOOST_MARKER,
     COIN_PAGE_MARKERS,
     REDEEM_MARKER,
     STREAK_CARD_HEIGHT_RATIO,
@@ -165,7 +164,7 @@ keeps a ``+3~6`` reward badge from being read as a balance. Fractions of the
 frame, not stored pixels, so the rule ports to another geometry.
 """
 
-_COIN_PAGE_SURFACES = frozenset({Surface.ROWS_PRESENT, Surface.ROWS_ABSENT})
+_COIN_PAGE_SURFACES = frozenset({Surface.ROWS_PRESENT, Surface.ROWS_ABSENT, Surface.INLINE_SUMMARY})
 """The only surfaces whose balance band can prove a genuine zero.
 
 The boost page also renders the balance, but its top quarter can carry a
@@ -1145,7 +1144,7 @@ def _sweep(
 
 def _without_boost_family(corpus: PopupCorpus) -> PopupCorpus:
     """Remove the family whose anchor is the boost destination itself."""
-    families = tuple(family for family in corpus.families if family.anchor != BOOST_MARKER)
+    families = tuple(family for family in corpus.families if family.family != 'coins_boost_sheet')
     if len(families) == len(corpus.families):
         return corpus
     return replace(corpus, families=families)

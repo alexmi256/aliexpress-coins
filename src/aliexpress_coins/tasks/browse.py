@@ -54,12 +54,14 @@ from aliexpress_coins.control.errors import InputError, PopupUnclosable
 from aliexpress_coins.control.popups import DismissReport, PopupCorpus, dismiss_after
 from aliexpress_coins.perception.errors import StateTimeout
 from aliexpress_coins.perception.layout import (
+    DEFAULT_ACTION_LABELS,
     ProgressBadge,
     Row,
     find_action_in_row,
     find_progress_badge,
     group_rows,
     row_of,
+    row_tolerance,
 )
 from aliexpress_coins.perception.matching import (
     DEFAULT_MIN_OCR_SCORE,
@@ -90,7 +92,13 @@ from aliexpress_coins.runner.errors import RunInterrupted
 from aliexpress_coins.runner.safety import RunAborted
 from aliexpress_coins.runner.state import DailyStateStore
 from aliexpress_coins.tasks.catalogue import AllowedTaskSpec, TaskCategory
-from aliexpress_coins.tasks.discovery import BoostList, DiscoveryRoute, RosterEntry, open_boost_list
+from aliexpress_coins.tasks.discovery import (
+    BoostList,
+    DiscoveryRoute,
+    RosterEntry,
+    merge_orphan_known_titles,
+    open_boost_list,
+)
 from aliexpress_coins.tasks.dispatch import authorization_of
 from aliexpress_coins.tasks.errors import TaskError
 from aliexpress_coins.tasks.surface import (
@@ -105,6 +113,7 @@ from aliexpress_coins.tasks.surface import (
     is_boost_page,
     is_empty_boost,
     is_non_app_surface,
+    is_task_surface,
 )
 
 __all__ = [
@@ -742,17 +751,32 @@ def find_collect_control(snapshot: Snapshot) -> TextBox | None:
     return best
 
 
-def find_task_row(snapshot: Snapshot, title: str) -> tuple[Row | None, TextBox | None, ProgressBadge | None]:
+def find_task_row(
+    snapshot: Snapshot,
+    title: str,
+    *,
+    subtitle_patterns: Sequence[str] = (),
+) -> tuple[Row | None, TextBox | None, ProgressBadge | None]:
     """Find ``title``'s row and resolve its own action from the current frame.
 
     The row is located by its label, then the action is read with
     :func:`find_action_in_row`. A remembered button position would point at
-    another task as soon as the roster reorders.
+    another task as soon as the roster reorders. ``subtitle_patterns`` are the
+    title's own catalogue aliases; they prove that a split title and button
+    belong to one card before they are rejoined.
     """
     match = find_text(snapshot, title, min_score=DEFAULT_MIN_SCORE, min_ocr_score=DEFAULT_MIN_OCR_SCORE)
     if match is None:
         return None, None, None
-    row = row_of(group_rows(snapshot.boxes, snapshot.geometry), match)
+    rows = list(group_rows(snapshot.boxes, snapshot.geometry))
+    rows = merge_orphan_known_titles(
+        snapshot,
+        rows,
+        DEFAULT_ACTION_LABELS,
+        row_tolerance(snapshot.boxes, snapshot.geometry),
+        subtitle_patterns={title: tuple(subtitle_patterns)},
+    )
+    row = row_of(rows, match)
     if row is None:
         return None, None, None
     return row, find_action_in_row(row), find_progress_badge(row)
@@ -1060,7 +1084,11 @@ def run_browse_task(
     if entry_sweep is not None:
         dismissals.append(entry_sweep)
     before_evidence = _evidence(frame, entry.title)
-    row, action, fresh_badge = find_task_row(frame, entry.title)
+    row, action, fresh_badge = find_task_row(
+        frame,
+        entry.surface_label,
+        subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
+    )
     progress_before = fresh_badge if fresh_badge is not None else entry.progress
 
     if not settled:
@@ -1123,7 +1151,11 @@ def run_browse_task(
     if row is None:
 
         def _live_row(candidate: Snapshot) -> tuple[Row, TextBox, ProgressBadge | None] | None:
-            found_row, found_action, found_badge = find_task_row(candidate, entry.title)
+            found_row, found_action, found_badge = find_task_row(
+                candidate,
+                entry.surface_label,
+                subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
+            )
             if found_row is None or found_action is None:
                 return None
             return found_row, found_action, found_badge
@@ -1229,7 +1261,11 @@ def run_browse_task(
                     evidence=_evidence(current, entry.title),
                 )
                 break
-            _, press_action, _ = find_task_row(current, entry.title)
+            _, press_action, _ = find_task_row(
+                current,
+                entry.surface_label,
+                subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
+            )
             if press_action is None:
                 break
             taps.append(
@@ -1498,6 +1534,7 @@ def run_browse_task(
             entry.title,
             progress_before,
             return_state.snapshot if return_state is not None else None,
+            subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
             templates=templates,
             route=route,
             timeout=load_timeout,
@@ -1997,6 +2034,7 @@ def _verify_completion(
     before: ProgressBadge | None,
     frame: Snapshot | None,
     *,
+    subtitle_patterns: Sequence[str] = (),
     templates: TemplateStore | None,
     route: SurfaceRoute,
     timeout: float,
@@ -2023,7 +2061,7 @@ def _verify_completion(
     instead of recording a paid task as failed.
     """
     current = frame if frame is not None else _capture(capture)
-    first = _verdict(current, title, before, trusted=False)
+    first = _verdict(current, title, before, trusted=False, subtitle_patterns=subtitle_patterns)
     if first.decisive:
         return first, None, None
 
@@ -2076,7 +2114,13 @@ def _verify_completion(
             return verdict, opened_dismiss, final
 
         trusted = _trusted_surface(opened)
-        verdict = _verdict(opened.snapshot, title, before, trusted=trusted)
+        verdict = _verdict(
+            opened.snapshot,
+            title,
+            before,
+            trusted=trusted,
+            subtitle_patterns=subtitle_patterns,
+        )
         opened_dismiss = _merge_dismiss_reports(opened_dismiss, opened.dismiss)
 
         if attempt > 0 or verdict.status not in ('no_change', 'progress_unchanged') or not trusted:
@@ -2158,9 +2202,10 @@ def _verdict(
     before: ProgressBadge | None,
     *,
     trusted: bool,
+    subtitle_patterns: Sequence[str] = (),
 ) -> _Verdict:
     """Turn one frame into a completion verdict, strongest signal first."""
-    row, action, badge = find_task_row(snapshot, title)
+    row, action, badge = find_task_row(snapshot, title, subtitle_patterns=subtitle_patterns)
     evidence = _evidence(snapshot, title)
 
     if badge is not None and before is not None and badge.completed > before.completed:
@@ -2255,8 +2300,12 @@ def _trusted_surface(opened: BoostList) -> bool:
 
 
 def _is_task_surface(snapshot: Snapshot) -> bool:
-    """Whether a frame is the task list the roster was read from."""
-    return is_boost_page(snapshot) or _is_coin_page(snapshot)
+    """Whether a frame is the task list the roster was read from.
+
+    Delegates to the shared surface classifier so the new four-row inline
+    summary is never mistaken for a dispatchable list (issue #183).
+    """
+    return is_task_surface(snapshot)
 
 
 def _is_loading(snapshot: Snapshot) -> bool:

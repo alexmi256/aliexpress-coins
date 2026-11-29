@@ -55,6 +55,9 @@ arbitrary screenshots anywhere else in the tree.
 | `learn_to_save_issue_159_sheet_top.png` | `learn_to_save` / sample top (#159) | top of the sheet captured 21:48:51Z from `s07-sheet-00.png`: the four refused rows and no learn-to-save row | band `0..450` masked (coin balance, coin-credit balance, coin page behind the sheet); task rows retained; no account data |
 | `learn_to_save_issue_159_sheet_bottom.png` | `learn_to_save` / sample bottom (#159) | stable bottom of the same sheet captured 21:48:56Z from `s07-sheet-02.png`: `Add a coins shortcut`, `Add & start using our widget`, `Turn on notifications`, no learn-to-save row | same mask `0..450`; task rows retained; no account data |
 | `recently_viewed_issue_171_claimed.png` | `recently_viewed` / claimed card (#171) | the already-claimed `Browse recently viewed items` card on a `Coins boost` sheet: title, the two-line subtitle `Coins deal on viewed, in-cart` / `items`, and its drawn check badge | band `0..450` masked (coin balance, coin-credit balance, coin page behind the sheet); task rows retained; no account data |
+| `earn_more_coins_issue_183_sheet.png` | `boost` / new header (#183) | live 2026-11-29 sheet: header `Earn more coins`, `Take the coins quiz`, `Explore sponsored items` `0/6`, `Browse surprise items` `0/2` and `Place an order on this page` `0/3`; the pale-yellow controls OCR as `OD`/`GD` on two rows and `GO` on the other two | coin balance and the coin page behind the sheet masked; task rows retained; no account data |
+| `inline_summary_issue_183.png` | `inline_summary` / new coin page (#183) | live 2026-11-29 inline page: `Coins`, `Daily coins`, `Earn more >`, `Today` / `Tomorrow` / `Day 9` / `Day 10` chips, `days streak`, and the four summary lines (`Take the coins quiz`, `Explore sponsored items` `0/6`, `Browse surprise items` `0/2`, `Place an order on this page` `0/3`) with gold reward pills and **no** row `GO` controls | coin balance, coin-credit balances and the redeem count masked; no account data |
+| `old_inline_all_claimed_issue_183.png` | `inline_summary` / old-layout limitation (#183) | reconstruction from the measured 2026-11-24 `coins_search_row.png` old inline page with its `GO` controls removed: it keeps the old `Days streak` caption and every row claimed | same account-data mask as the source frame; no account data |
 
 `search_results_issue_142.png` is the live results surface captured on 2026-11-25 while fixing the
 search task. The measured `OPPO` category tap did not navigate or submit (its grey placeholder was
@@ -171,6 +174,26 @@ failure recorder's `20261127T140626Z` attempt. It proves the return shape for #1
 product landed on the headerless scrolled grid, so the grid's title and `N/3` pill were absent
 while its product cards remained. The frame has no nickname, balance, order, cart, address or
 notification content; only product titles and prices are retained.
+
+The two `*_issue_183_*.png` files are live full-frame captures from 2026-11-29,
+taken between runs `20261129T202058Z` and `20261129T205320Z` after the collector
+had read the `Earn more coins` sheet (11–13 rows across three samples) and
+returned to the coin page. The inline frame was
+captured on the returned `AdcActivity`; the sheet frame was captured after a
+supervised tap on `Earn more >`. The band `y = 280..500` masks the coin balance
+on both frames, and the inline frame also masks the coin-credit and redeem
+amounts. The sheet's pale-yellow controls OCR as `OD`/`GD` on two rows, which is
+why the matching layer accepts those measured variants as the `GO` label; no
+nickname, order, cart, address or notification content remains. These frames
+prove the new header, the recoloured control and the four-row summary; they do
+not prove that every account receives this layout, and the sheet's bottom row
+set was read by the runs' scroll log rather than retained as a second image.
+
+`old_inline_all_claimed_issue_183.png` is a reconstruction, not a live capture: it takes the
+reviewed old inline page `states/coins_search_row.png` and removes the `GO` controls to reproduce
+an old-layout day whose rows are all claimed. It exists to pin the accepted #183 limitation that such
+a page structurally resembles the new summary: it is not redispatched, and it is reported incomplete
+rather than called a finished day. No account data was added; the source frame's masking is retained.
 
 Three states in `specs/flows.yaml` have **no frame** and say so in the file, rather than being
 backed by a screenshot that does not exist: `coins_quiz/result`, `coins_quiz/redeem_interstitial`

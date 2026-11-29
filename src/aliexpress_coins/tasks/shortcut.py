@@ -157,13 +157,16 @@ LAUNCHER_PAGE_LABELS: tuple[str, ...] = (LAUNCHER_APP_LABEL, 'Settings')
 
 APP_PAGE_MARKERS: tuple[str, ...] = (
     'Coins boost',
+    'Earn more coins',
     'Daily coins',
     'Coins credits to redeem',
     'Coins credits to use',
 )
 """App-page markers that keep an app sheet from being mistaken for the launcher."""
 
-_RETURN_COIN_SURFACES = frozenset({Surface.ROWS_PRESENT, Surface.ROWS_ABSENT, Surface.BOOST_PAGE})
+_RETURN_COIN_SURFACES = frozenset(
+    {Surface.ROWS_PRESENT, Surface.ROWS_ABSENT, Surface.INLINE_SUMMARY, Surface.BOOST_PAGE}
+)
 """App surfaces that are still on the coins page after a shortcut dispatch."""
 
 
@@ -1255,7 +1258,7 @@ def _wait_for_balance(
 
 def _is_coin_page_surface(frame: Snapshot) -> bool:
     """Whether ``frame`` is a coin-page surface, even if its balance is unreadable."""
-    return classify_surface(frame) in (Surface.ROWS_PRESENT, Surface.ROWS_ABSENT)
+    return classify_surface(frame) in (Surface.ROWS_PRESENT, Surface.ROWS_ABSENT, Surface.INLINE_SUMMARY)
 
 
 def _history(wait: CoinPageWait) -> str:

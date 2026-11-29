@@ -80,6 +80,28 @@ SECTION_HEADER_HEIGHT_RATIO = 1.25
 DEFAULT_ACTION_LABELS: tuple[str, ...] = ('GO',)
 """The action label measured on every task row."""
 
+ACTION_OCR_VARIANTS: tuple[str, ...] = ('G0', 'GD', 'OD')
+"""Other whole-box readings of ``GO`` produced by the pale-yellow button.
+
+The 2026-11-29 sheet (#183) renders the control with a pale-yellow fill; on the
+reference device RapidOCR read it as ``GD``/``OD`` with a confidence around
+0.5-0.7, while the old red button read ``GO`` cleanly. The control is still the
+same label and role, so the matching layer accepts these measured variants
+rather than reintroducing a colour rule. Variants are full-label aliases: a
+longer OCR line that merely contains ``GD`` is not an action.
+"""
+
+
+def action_label_variants(action_labels: Sequence[str] = DEFAULT_ACTION_LABELS) -> tuple[str, ...]:
+    """Return each action label followed by its measured OCR variants."""
+    variants: list[str] = []
+    for label in action_labels:
+        variants.append(label)
+        if label.casefold() == 'go':
+            variants.extend(ACTION_OCR_VARIANTS)
+    return tuple(dict.fromkeys(variants))
+
+
 _PROGRESS_PATTERN = re.compile(r'^\s*(?P<completed>\d+)\s*/\s*(?P<total>\d+)\s*$')
 
 
@@ -229,7 +251,7 @@ def row_tolerance(boxes: Iterable[TextBox], geometry: DeviceGeometry) -> float:
 def _is_action_box(box: TextBox, action_labels: Sequence[str] = DEFAULT_ACTION_LABELS) -> bool:
     if box.score < DEFAULT_MIN_OCR_SCORE:
         return False
-    return any(similarity(label, box.text) >= DEFAULT_MIN_SCORE for label in action_labels)
+    return any(similarity(label, box.text) >= DEFAULT_MIN_SCORE for label in action_label_variants(action_labels))
 
 
 def count_action_boxes(
@@ -419,7 +441,7 @@ def find_action_in_row(
     so selecting by position rather than by remembering coordinates is what
     keeps the pairing stable when a new task shifts the list.
     """
-    labels = tuple(action_labels)
+    labels = action_label_variants(action_labels)
     if not labels:
         return None
 

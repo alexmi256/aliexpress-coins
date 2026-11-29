@@ -93,8 +93,15 @@ _COLLECTION_HEADER_TOP_FRACTION = 0.35
 
 _PRICE = re.compile(r'(?:C\$|US\s*\$|CS|\$)\s*\d', re.IGNORECASE)
 
-_PRODUCT_DETAIL_ITEM = re.compile(r'\bitem\s+\d+\s*/\s*\d+\b', re.IGNORECASE)
+_PRODUCT_DETAIL_ITEM = re.compile(r'\bitem\s+\d+\s*/\s*\d+(?!\d)', re.IGNORECASE)
 """The product page's own item counter, a stable marker when its buttons scroll away."""
+
+BOOST_HEADERS: tuple[str, ...] = ('Coins boost', 'Earn more coins')
+"""The sheet headers measured before and after the 2026-11-29 UI change.
+
+The app renamed ``Coins boost`` to ``Earn more coins`` (issue #183). The
+classifier accepts both because the rollout may be staged per account.
+"""
 
 TASK_TITLES: tuple[str, ...] = (
     'Daily check-in',
@@ -585,12 +592,12 @@ def _loading_evidence(
             f'(coverage={text.coverage:.4f}, dominant={analysis.dominant_fraction:.2f})',
         )
 
-    boost = _match(snapshot, 'Coins boost')
+    boost = _first_match(snapshot, BOOST_HEADERS)
     if boost is not None and not _any_match(snapshot, TASK_TITLES):
         return Evidence(
             'boost_without_rows',
             boost.score,
-            'Coins boost header is present but no task row has rendered yet',
+            f'{boost.text!r} header is present but no task row has rendered yet',
         )
     return None
 
@@ -616,12 +623,12 @@ def _page_marker(snapshot: Snapshot) -> Evidence | None:
     if coin is not None:
         return _marker_evidence('coin page', coin)
 
-    boost = _match(snapshot, 'Coins boost')
+    boost = _first_match(snapshot, BOOST_HEADERS)
     if boost is not None:
         title = _first_match(snapshot, TASK_TITLES)
         if title is not None:
             score = min(boost.score, title.score)
-            return Evidence('page_marker', score, f'boost page: Coins boost + task {title.text!r}')
+            return Evidence('page_marker', score, f'boost page: {boost.text!r} + task {title.text!r}')
 
     quiz = _match(snapshot, 'Coins quiz')
     if quiz is not None:

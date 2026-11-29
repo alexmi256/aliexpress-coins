@@ -670,12 +670,13 @@ three entries, each with its own poll deadline, then a named run abort. It never
 loops on the wall-clock budget.
 """
 
-KNOWN_GOOD_SURFACES = frozenset({Surface.ROWS_PRESENT, Surface.ROWS_ABSENT})
+KNOWN_GOOD_SURFACES = frozenset({Surface.ROWS_PRESENT, Surface.ROWS_ABSENT, Surface.INLINE_SUMMARY})
 """The coins-page variants a reset may call known-good (#168).
 
 The shortcut deep link lands on the coin page, not the rotating boost sheet and
-not "whatever a BACK left behind". Both a page with rows and its honest
-zero-row variant are accepted; the roster read decides what work is offered.
+not "whatever a BACK left behind". A page with rows, its honest zero-row
+variant, and the 2026-11-29 four-row summary are all the coin page. The summary
+is not a dispatch source, but it is a valid place from which to open the sheet.
 """
 
 _RECOVERABLE_SURFACES = KNOWN_GOOD_SURFACES | {Surface.BOOST_PAGE}
@@ -2019,7 +2020,13 @@ def _plan_dry_run(
                 # A cover or a still-loading frame is not a readable page. Do not
                 # spend the row wait on it; the scheduler below names it.
                 return
-        if surface not in (Surface.ROWS_ABSENT, Surface.ROWS_PRESENT, Surface.BOOST_PAGE, Surface.EMPTY_BOOST):
+        if surface not in (
+            Surface.ROWS_ABSENT,
+            Surface.ROWS_PRESENT,
+            Surface.INLINE_SUMMARY,
+            Surface.BOOST_PAGE,
+            Surface.EMPTY_BOOST,
+        ):
             return
         if surface is Surface.EMPTY_BOOST:
             # The empty sentence is already the named load fault. It classifies
@@ -2040,7 +2047,7 @@ def _plan_dry_run(
         surface = classify_surface(frame)
         if classify(frame).state is ScreenState.POPUP:
             return
-        if surface in (Surface.ROWS_ABSENT, Surface.ROWS_PRESENT, Surface.BOOST_PAGE):
+        if surface in (Surface.ROWS_ABSENT, Surface.ROWS_PRESENT, Surface.INLINE_SUMMARY, Surface.BOOST_PAGE):
             # Re-read the actual row set after settling. has_task_rows() also
             # accepts a bare title, which is exactly the partial render that
             # used to become a confident surface_incomplete (#120).
@@ -2143,7 +2150,7 @@ def _plan_dry_run(
             roster = read_roster()
         else:
             roster = initial_roster
-    elif surface in (Surface.ROWS_ABSENT, Surface.ROWS_PRESENT, Surface.BOOST_PAGE):
+    elif surface in (Surface.ROWS_ABSENT, Surface.ROWS_PRESENT, Surface.INLINE_SUMMARY, Surface.BOOST_PAGE):
         # The probe can arrive directly on a boost page whose header and titles
         # rendered before its controls, or with only the first row painted.
         # Settle that page in place instead of reporting the first partial frame
@@ -2153,7 +2160,7 @@ def _plan_dry_run(
     else:
         roster = initial_roster
 
-    if surface in (Surface.ROWS_ABSENT, Surface.ROWS_PRESENT, Surface.BOOST_PAGE):
+    if surface in (Surface.ROWS_ABSENT, Surface.ROWS_PRESENT, Surface.INLINE_SUMMARY, Surface.BOOST_PAGE):
         roster = confirm_roster(roster)
 
     roster = _with_settled_families(roster, context.state, context.catalogue)
@@ -2411,6 +2418,11 @@ def _unreadable_plan_reason(
         else:
             rows = ', '.join(entry.title for entry in roster.entries)
             reason = f'surface_unverified: task rows were read but the coin page marker was missing (rows: {rows})'
+    elif surface is Surface.INLINE_SUMMARY:
+        reason = (
+            'surface_inline_summary: the coin page rendered the four-row Daily coins summary; '
+            'it is an entry point, not a dispatch source'
+        )
     elif roster.card_structure_failures and not roster.dispatchable_entries:
         reason = (
             'surface_incomplete: the task surface named task titles but no legible card structure '
@@ -2527,7 +2539,13 @@ def _discover_or_fallback(
         frame = _capture(context.capture)
         _guard_signed_in(context, frame)
         surface = classify_surface(frame)
-        if surface in (Surface.BOOST_PAGE, Surface.EMPTY_BOOST, Surface.ROWS_PRESENT, Surface.ROWS_ABSENT):
+        if surface in (
+            Surface.BOOST_PAGE,
+            Surface.EMPTY_BOOST,
+            Surface.ROWS_PRESENT,
+            Surface.ROWS_ABSENT,
+            Surface.INLINE_SUMMARY,
+        ):
             roster = (
                 collect_roster(
                     controller,
@@ -2873,6 +2891,10 @@ def _recheck_acted_row(
         return False, None
 
     surface = classify_surface(opened.snapshot)
+    if surface is Surface.INLINE_SUMMARY:
+        # The four-row summary is an entry point; a row still showing an action
+        # on it is not proof that a dispatch is safe (issue #183).
+        return False, None
     top_roster = enumerate_roster(opened.snapshot, context.catalogue, route=opened.route)
     fresh = next((candidate for candidate in top_roster.entries if candidate.key == key), None)
     if fresh is None and surface is Surface.BOOST_PAGE and context.scroll_rosters:

@@ -45,7 +45,7 @@ tapping a guessed coordinate ([`06-runbook.md`](06-runbook.md) §14).
   in-app tap (`taps_issued: 0`) and writes a report.
 - **FR-5 / FR-6** Claim both independent daily sign-ins (streak `Collect` and boost `Daily check-in`)
   once per local day, verify positively on screen, and record completion in atomic daily state.
-- **FR-7** Enumerate tasks from `Coins boost` (`Earn more`), falling back to inline rows. An empty
+- **FR-7** Enumerate tasks from the boost sheet (`Coins boost`, or `Earn more coins` since 2026-11-29; `Earn more`), falling back to inline rows when they are dispatchable. The 2026-11-29 four-row inline summary is an entry point, not a dispatch source. An empty
   boost list ("There's nothing here yet") is a load fault that triggers warm re-entry, never an
   empty day.
 - **FR-8 / FR-9** Classify every row against `specs/tasks.yaml` before dispatch. Unknown labels are

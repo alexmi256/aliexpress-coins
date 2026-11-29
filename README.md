@@ -156,7 +156,7 @@ quiz, surprise items, search and notifications — lives in the executors under
 1. **Reach the tasks.** After device hygiene, the engine fires the coins shortcut URI
    ([`SHORTCUT_DEEP_LINK`](src/aliexpress_coins/tasks/surface.py)) to reach the coins page.
    [`discover_roster()`](src/aliexpress_coins/tasks/discovery.py) taps `Earn more` and enumerates the
-   `Coins boost` task rows, falling back to the coin page's inline rows if that list cannot be opened.
+   `Coins boost` / `Earn more coins` task rows, falling back to the coin page's inline rows if that list cannot be opened (the 2026-11-29 four-row inline summary is an entry point, not a dispatch source).
 2. **Dispatch one allowed row.** [`_next_entry()`](src/aliexpress_coins/runner/engine.py) selects a row
    with an executor, a dispatch target and daily allowance left. Selection uses an explicit cost
    order (cheap sign-ins before long dwells, catalogue key as the tie-break), never the reading order

@@ -30,8 +30,8 @@ flowchart TD
     home[Home feed<br/>MainActivity]
     modal[[Welcome gifts modal]]
     coin[Coin page<br/>AdcActivity · coinindex]
-    boost[Coins boost · task list]
-    empty[[Coins boost · EMPTY<br/>'nothing here yet']]
+    boost[Coins boost / Earn more coins · task list]
+    empty[[Coins boost / Earn more coins · EMPTY<br/>'nothing here yet']]
     quiz[Coins quiz<br/>question]
     qres[Quiz result<br/>'Correct answer: X']
     red[[YOU CAN NOW REDEEM!]]
@@ -80,8 +80,9 @@ flowchart TD
 | home feed | `AliExpress` logo + category tabs + bottom nav | coin page also says `Coins` |
 | account page | `My orders`, `History`, `Wishlist`, `Coupons` | — |
 | **coin page** | `Coins` + `Daily coins` + `Coins credits to redeem` | Account page shows `Coins` without `Daily coins` |
-| **coins boost** | `Coins boost` + at least one task title | empty state shares the header |
-| coins boost empty | `Coins boost` + `There's nothing here yet` | red header is style, not marker |
+| **inline summary** | the coin-page markers + `N days streak` + **no catalogued task row with its own `GO`** | the old coin page also shows day chips and `Days streak`; a real `GO` row keeps it a dispatchable coin page (#183) |
+| **coins boost / earn more coins** | `Coins boost` or `Earn more coins` + at least one task title; the action reads `GO`/`GD`/`OD` on the pale-yellow control | empty state shares the header; the header rename is not a colour/style change (#183) |
+| coins boost empty | `Coins boost` / `Earn more coins` + `There's nothing here yet` | red header is style, not marker |
 | quiz / quiz result | `Coins quiz` + 2 or 4 OCR options / `Correct answer:` + `Your answer:` | never assume option count |
 | redeem interstitial | `YOU CAN NOW REDEEM!` | — |
 | product collection | `Bundle Deals` / `Hot picks for you` + prices | — |
@@ -91,7 +92,7 @@ flowchart TD
 | surprise grid (scrolled) | two columns of card titles with price lines for the guard; the executor matches labels already read this round | header and pill are above the viewport; generic discount copy is not enough, and the executor restores the top before reading the counter (#100) |
 | **search landing** | `Discover more` + category cards with item-count lines (a `Search history` section may sit above it) | the heading alone is generic feed copy; boost row shares `Search for what you love`, and history text is account data, not an identifier |
 | **search results** | the submitted query in the top field + product prices + `N sold` copy; no `Discover more` grid | a category tap does not leave the landing or submit; a coupon/coin page can share prices, so require the query or the top field copy and exclude known pages |
-| product detail | `Item 1/n` or `Add to cart` + `Buy now` | BACK only; never tap purchase controls |
+| product detail | `Item 1/n` (a review link may follow on the same OCR line) or `Add to cart` + `Buy now` | BACK only; never tap purchase controls |
 | mission overlay / coupon | `Mission Completed` over dimmed grid / `Sale coupons` + `Collect all: C$…` | — |
 | non-app clock surface | status-bar `H:MM` + weekday/day widget + no app content | a clock alone appears on every app frame; the date widget and empty content are required. Launchers with icons use the foreground-package probe |
 
@@ -102,7 +103,7 @@ coordinates, scroll distances, and unscaled crops do not (modal close fraction d
 
 | from | action | to | verification |
 |---|---|---|---|
-| coin page | tap `Earn more` | boost list | `Coins boost` header + rows present |
+| coin page | tap `Earn more` | boost list (`Coins boost` or `Earn more coins`) | either measured header + rows present |
 | boost list | tap row's `GO` | app destination, or foreground-loss recovery | timer/known app page; a `non_app` frame or non-AliExpress focus saves evidence, warm-starts and re-enters, then fails `foreground_lost_after_action` without claiming completion (#116) |
 | coin / boost | quiz `GO` → option → `Go back` | quiz → result → redeem / coin | `Coins quiz` → `Correct answer:` → BACK on redeem |
 | boost list | surprise `GO` → tile → BACK | grid → detail → grid | `N /3` advances on distinct product; tap `Mission Completed` at `3/3` |
