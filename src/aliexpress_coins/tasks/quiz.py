@@ -68,7 +68,7 @@ from aliexpress_coins.tasks.browse import (
     row_not_found_detail,
 )
 from aliexpress_coins.tasks.catalogue import AllowedTaskSpec, TaskCategory
-from aliexpress_coins.tasks.discovery import BoostList, DiscoveryRoute, RosterEntry, open_boost_list
+from aliexpress_coins.tasks.discovery import BoostList, RosterEntry, open_boost_list
 from aliexpress_coins.tasks.dispatch import authorization_of
 from aliexpress_coins.tasks.errors import TaskError
 from aliexpress_coins.tasks.quiz_bank import (
@@ -1666,9 +1666,7 @@ def _trusted_surface(opened: BoostList) -> bool:
     """Whether the opened surface is a task list whose missing row means something."""
     if opened.empty or is_empty_boost(opened.snapshot):
         return False
-    if opened.route is DiscoveryRoute.BOOST:
-        return is_boost_page(opened.snapshot) and has_task_rows(opened.snapshot)
-    return _is_coin_page(opened.snapshot) and has_task_rows(opened.snapshot)
+    return is_task_surface(opened.snapshot) and has_task_rows(opened.snapshot)
 
 
 def _is_task_surface(snapshot: Snapshot) -> bool:

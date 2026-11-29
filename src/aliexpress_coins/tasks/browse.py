@@ -94,7 +94,6 @@ from aliexpress_coins.runner.state import DailyStateStore
 from aliexpress_coins.tasks.catalogue import AllowedTaskSpec, TaskCategory
 from aliexpress_coins.tasks.discovery import (
     BoostList,
-    DiscoveryRoute,
     RosterEntry,
     merge_orphan_known_titles,
     open_boost_list,
@@ -1083,7 +1082,11 @@ def run_browse_task(
     dismissals: list[DismissReport] = []
     if entry_sweep is not None:
         dismissals.append(entry_sweep)
-    before_evidence = _evidence(frame, entry.title)
+    before_evidence = _evidence(
+        frame,
+        entry.title,
+        subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
+    )
     row, action, fresh_badge = find_task_row(
         frame,
         entry.surface_label,
@@ -1258,7 +1261,11 @@ def run_browse_task(
                     elapsed=0.0,
                     left_app=True,
                     app_foreground=False,
-                    evidence=_evidence(current, entry.title),
+                    evidence=_evidence(
+                        current,
+                        entry.title,
+                        subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
+                    ),
                 )
                 break
             _, press_action, _ = find_task_row(
@@ -1306,6 +1313,7 @@ def run_browse_task(
                 sleep=sleep,
                 logger=log,
                 title=entry.title,
+                subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
                 task_key=spec.key,
                 app_foreground=app_foreground,
                 record_foreground_loss=record_foreground_loss,
@@ -1372,7 +1380,11 @@ def run_browse_task(
                         arrived=False,
                         left_app=True,
                         app_foreground=probe,
-                        evidence=_evidence(loss_frame, entry.title),
+                        evidence=_evidence(
+                            loss_frame,
+                            entry.title,
+                            subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
+                        ),
                     )
 
             if stop is None and not arrival.left_app:
@@ -1490,7 +1502,13 @@ def run_browse_task(
                 wait_seconds=spec.wait_seconds,
                 progress_before=progress_before,
                 before=before_evidence,
-                after=_evidence(return_state.snapshot, entry.title) if return_state.snapshot is not None else None,
+                after=_evidence(
+                    return_state.snapshot,
+                    entry.title,
+                    subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
+                )
+                if return_state.snapshot is not None
+                else None,
                 presses=presses,
                 taps=taps,
                 collect=collect_tap,
@@ -1898,6 +1916,7 @@ def _wait_for_arrival(
     sleep: Callable[[float], None],
     logger: logging.Logger,
     title: str,
+    subtitle_patterns: Sequence[str] = (),
     task_key: str,
     app_foreground: Callable[[], bool | None] | None = None,
     record_foreground_loss: Callable[[str, Snapshot], None] | None = None,
@@ -1942,7 +1961,7 @@ def _wait_for_arrival(
                 dismiss=dismiss,
                 left_app=True,
                 app_foreground=foreground,
-                evidence=_evidence(current, title),
+                evidence=_evidence(current, title, subtitle_patterns=subtitle_patterns),
             )
 
         if find_timer_chip(current) is not None:
@@ -2109,7 +2128,7 @@ def _verify_completion(
                 decisive=False,
                 detail=f'the boost list could not be read for verification: {exc}',
                 badge=None,
-                evidence=_evidence(current, title),
+                evidence=_evidence(current, title, subtitle_patterns=subtitle_patterns),
             )
             return verdict, opened_dismiss, final
 
@@ -2206,7 +2225,7 @@ def _verdict(
 ) -> _Verdict:
     """Turn one frame into a completion verdict, strongest signal first."""
     row, action, badge = find_task_row(snapshot, title, subtitle_patterns=subtitle_patterns)
-    evidence = _evidence(snapshot, title)
+    evidence = _evidence(snapshot, title, subtitle_patterns=subtitle_patterns)
 
     if badge is not None and before is not None and badge.completed > before.completed:
         return _Verdict(
@@ -2291,12 +2310,14 @@ def _verdict(
 
 
 def _trusted_surface(opened: BoostList) -> bool:
-    """Whether the opened surface is a task list whose missing row means something."""
+    """Whether the opened surface is a task list whose missing row means something.
+
+    The four-row inline summary is an entry point, so its missing or action-less
+    rows cannot prove a task was completed.
+    """
     if opened.empty or is_empty_boost(opened.snapshot):
         return False
-    if opened.route is DiscoveryRoute.BOOST:
-        return is_boost_page(opened.snapshot) and has_task_rows(opened.snapshot)
-    return _is_coin_page(opened.snapshot) and has_task_rows(opened.snapshot)
+    return is_task_surface(opened.snapshot) and has_task_rows(opened.snapshot)
 
 
 def _is_task_surface(snapshot: Snapshot) -> bool:
@@ -2328,8 +2349,13 @@ def _on_coins_page(snapshot: Snapshot) -> bool:
     return _is_coin_page(snapshot) and not is_boost_page(snapshot)
 
 
-def _evidence(snapshot: Snapshot, title: str) -> FrameEvidence:
-    row, action, badge = find_task_row(snapshot, title)
+def _evidence(
+    snapshot: Snapshot,
+    title: str,
+    *,
+    subtitle_patterns: Sequence[str] = (),
+) -> FrameEvidence:
+    row, action, badge = find_task_row(snapshot, title, subtitle_patterns=subtitle_patterns)
     return FrameEvidence(
         surface=classify_surface(snapshot).value,
         row=row.text if row is not None else None,

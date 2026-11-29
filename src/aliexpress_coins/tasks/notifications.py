@@ -677,6 +677,7 @@ def run_notifications_task(
             sweep_corpus,
             current,
             title=entry.title,
+            subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
             spec=spec,
             enable_notifications=enable_notifications,
             arrival_timeout=arrival_timeout,
@@ -871,6 +872,7 @@ def run_notifications_task(
             sweep_corpus,
             current,
             title=entry.title,
+            subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
             spec=spec,
             enable_notifications=enable_notifications,
             arrival_timeout=arrival_timeout,
@@ -1176,6 +1178,7 @@ def _wait_after_action(
     snapshot: Snapshot,
     *,
     title: str,
+    subtitle_patterns: Sequence[str] = (),
     spec: AllowedTaskSpec,
     enable_notifications: bool,
     arrival_timeout: float,
@@ -1311,7 +1314,11 @@ def _wait_after_action(
         if _is_task_surface(current) and (
             classification.state is ScreenState.PAGE or _is_trusted_page(current, screen, corpus)
         ):
-            _row, action, _badge = find_task_row(current, title)
+            _row, action, _badge = find_task_row(
+                current,
+                title,
+                subtitle_patterns=subtitle_patterns,
+            )
             if action is None:
                 return None, dialog_appeared, grant_attempted, denial_attempted
 
@@ -1372,13 +1379,6 @@ def _verify_row(
 ) -> tuple[_Verdict, DismissReport | None, ReturnResult | None]:
     """Read the row on the returned surface, then re-open the list if needed."""
     del load_timeout
-    classification = classify(frame)
-    screen = classify_notification_screen(frame, classification=classification)
-    if classification.state is ScreenState.PAGE or _is_trusted_page(frame, screen, corpus):
-        first = _row_verdict(frame, title, trusted=False, subtitle_patterns=subtitle_patterns)
-        if first.decisive:
-            return first, None, None
-
     try:
         opened = open_boost_list(
             controller,
@@ -1467,7 +1467,9 @@ def _row_verdict(
             return _Verdict('row_gone', True, f'{title!r} is gone from the populated boost list')
         return _Verdict('no_observation', False, row_not_found_detail(title, snapshot))
     if action is None:
-        return _Verdict('action_completed', True, f'{title!r} now carries its completed control')
+        if trusted:
+            return _Verdict('action_completed', True, f'{title!r} now carries its completed control')
+        return _Verdict('no_observation', False, f'{title!r} has no actionable control on this surface')
     return _Verdict('no_change', False, f'{title!r} is still present with the same action')
 
 

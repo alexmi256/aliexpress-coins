@@ -39,7 +39,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -305,6 +305,7 @@ def run_shortcut_visit_task(
         capture,
         entry.title,
         initial,
+        subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
         clock=clock,
         sleep=sleep,
         settle=settle,
@@ -319,6 +320,7 @@ def run_shortcut_visit_task(
             capture,
             entry.title,
             _capture(capture),
+            subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
             clock=clock,
             sleep=sleep,
             settle=settle,
@@ -355,6 +357,7 @@ def run_shortcut_visit_task(
                 capture,
                 entry.title,
                 opened.snapshot,
+                subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
                 clock=clock,
                 sleep=sleep,
                 settle=settle,
@@ -418,6 +421,7 @@ def run_shortcut_visit_task(
             navigate,
             route,
             entry.title,
+            subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
             before_route=found.last,
             templates=templates,
             modal_timeout=modal_timeout,
@@ -463,6 +467,7 @@ def run_shortcut_visit_task(
         capture,
         entry.title,
         found,
+        subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
         settle=settle,
         interval=interval,
         clock=clock,
@@ -1077,6 +1082,7 @@ def _read_balance_and_row(
     route: SurfaceRoute,
     title: str,
     *,
+    subtitle_patterns: Sequence[str] = (),
     before_route: Snapshot,
     templates: TemplateStore | None,
     modal_timeout: float,
@@ -1131,6 +1137,7 @@ def _read_balance_and_row(
             capture,
             title,
             opened.snapshot,
+            subtitle_patterns=subtitle_patterns,
             clock=clock,
             sleep=sleep,
             settle=settle,
@@ -1145,6 +1152,7 @@ def _read_balance_and_row(
             capture,
             title,
             arrival.snapshot,
+            subtitle_patterns=subtitle_patterns,
             clock=clock,
             sleep=sleep,
             settle=settle,
@@ -1381,8 +1389,13 @@ def _allowed_spec(entry: RosterEntry) -> AllowedTaskSpec:
     return spec
 
 
-def _action_for(frame: Snapshot, title: str) -> TextBox | None:
-    _, action, _ = find_task_row(frame, title)
+def _action_for(
+    frame: Snapshot,
+    title: str,
+    *,
+    subtitle_patterns: Sequence[str] = (),
+) -> TextBox | None:
+    _, action, _ = find_task_row(frame, title, subtitle_patterns=subtitle_patterns)
     return action
 
 
@@ -1392,6 +1405,7 @@ def _read_row(
     title: str,
     initial: Snapshot,
     *,
+    subtitle_patterns: Sequence[str] = (),
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
     settle: float = 0.0,
@@ -1418,7 +1432,7 @@ def _read_row(
     return scroll_until_found(
         controller,
         lambda: _capture(capture),
-        lambda frame: _action_for(frame, title),
+        lambda frame: _action_for(frame, title, subtitle_patterns=subtitle_patterns),
         initial=initial,
         max_attempts=MAX_SCROLL_ATTEMPTS,
         viewport_fraction=ROW_SCROLL_FRACTION,
@@ -1434,6 +1448,7 @@ def _settled_action(
     title: str,
     found: ScrollResult[TextBox],
     *,
+    subtitle_patterns: Sequence[str] = (),
     settle: float,
     interval: float,
     clock: Callable[[], float],
@@ -1460,7 +1475,7 @@ def _settled_action(
         sleep=sleep,
         initial=_capture(capture),
     )
-    action = _action_for(stable.frame, title)
+    action = _action_for(stable.frame, title, subtitle_patterns=subtitle_patterns)
     if stable.timed_out or action is None:
         return None, ScrollResult(
             outcome=ScrollOutcome.STABLE if stable.timed_out else found.outcome,

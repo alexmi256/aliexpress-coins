@@ -28,23 +28,38 @@ from PIL import Image
 from aliexpress_coins.control.controller import Controller
 from aliexpress_coins.control.popups import PopupCorpus, load_popup_corpus
 from aliexpress_coins.perception.geometry import DeviceGeometry
-from aliexpress_coins.perception.layout import Row, find_action_in_row, group_rows
+from aliexpress_coins.perception.layout import ProgressBadge, Row, find_action_in_row, group_rows
 from aliexpress_coins.perception.ocr import RapidOcrEngine
 from aliexpress_coins.perception.snapshot import Snapshot, TextBox
 from aliexpress_coins.perception.state import ScreenState
 from aliexpress_coins.runner.engine import RunContext, _recheck_acted_row, _unreadable_plan_reason
 from aliexpress_coins.runner.safety import find_dangerous_controls
 from aliexpress_coins.runner.state import DailyStateStore
-from aliexpress_coins.tasks.browse import BrowseOutcome, find_task_row, run_browse_task
+from aliexpress_coins.tasks.browse import (
+    BrowseOutcome,
+    _evidence,
+    find_task_row,
+    run_browse_task,
+)
+from aliexpress_coins.tasks.browse import (
+    _trusted_surface as browse_trusted_surface,
+)
+from aliexpress_coins.tasks.browse import (
+    _verdict as browse_verdict,
+)
 from aliexpress_coins.tasks.catalogue import TaskCatalogue, load_task_catalogue
 from aliexpress_coins.tasks.discovery import (
+    BoostList,
     DiscoveryRoute,
     collect_roster,
     enumerate_roster,
     open_boost_list,
 )
 from aliexpress_coins.tasks.dispatch import DispatchGate
-from aliexpress_coins.tasks.shortcut import _is_coin_page_surface
+from aliexpress_coins.tasks.notifications import _row_verdict as notifications_row_verdict
+from aliexpress_coins.tasks.quiz import _row_verdict as quiz_row_verdict
+from aliexpress_coins.tasks.quiz import _trusted_surface as quiz_trusted_surface
+from aliexpress_coins.tasks.shortcut import _action_for, _is_coin_page_surface
 from aliexpress_coins.tasks.surface import (
     BOOST_MARKER,
     BOOST_MARKER_CURRENT,
@@ -554,6 +569,11 @@ def test_each_live_sheet_row_resolves_its_own_title_and_action(
     assert surprise_badge is not None
     assert surprise_badge.text == '0/2'
 
+    evidence = _evidence(sheet, 'Browse surprise items', subtitle_patterns=surprise_spec.label_patterns)
+    assert evidence.row is not None
+    assert evidence.action is not None
+    assert _action_for(sheet, 'Browse surprise items', subtitle_patterns=surprise_spec.label_patterns) is not None
+
 
 def test_an_orphan_title_never_borrows_an_unrecognised_rows_action(
     catalogue: TaskCatalogue,
@@ -572,6 +592,52 @@ def test_an_orphan_title_never_borrows_an_unrecognised_rows_action(
     row, action, _badge = find_task_row(frame, 'Daily check-in')
     assert row is not None
     assert action is None
+
+
+def test_the_inline_summary_cannot_prove_completion(frames: dict[str, Snapshot]) -> None:
+    """The summary has no GO, so action absence there is not a completion verdict."""
+    summary = frames['summary']
+    opened = BoostList(snapshot=summary, route=DiscoveryRoute.INLINE, detail='inline summary')
+
+    assert browse_trusted_surface(opened) is False
+    assert quiz_trusted_surface(opened) is False
+
+    browse = browse_verdict(
+        summary,
+        'Explore sponsored items',
+        None,
+        trusted=False,
+        subtitle_patterns=('Browse, shop and save',),
+    )
+    assert browse.decisive is False
+
+    quiz = quiz_row_verdict(
+        summary,
+        'Take the coins quiz',
+        trusted=False,
+        subtitle_patterns=('Each correct answer grants you',),
+    )
+    assert quiz.decisive is False
+
+    notifications = notifications_row_verdict(summary, 'Explore sponsored items', trusted=False)
+    assert notifications.decisive is False
+    # The completion branch remains available only to a trusted sheet; the
+    # summary is rejected before that branch in production.
+    assert notifications_row_verdict(summary, 'Explore sponsored items', trusted=True).decisive is True
+
+    badge = ProgressBadge(
+        completed=0,
+        total=6,
+        box=_box('0/6', 900, 260, 1000, 290),
+    )
+    browse_with_badge = browse_verdict(
+        summary,
+        'Explore sponsored items',
+        badge,
+        trusted=False,
+        subtitle_patterns=('Browse, shop and save',),
+    )
+    assert browse_with_badge.decisive is False
 
 
 def test_the_summary_is_still_the_coin_page_for_balance_reads(frames: dict[str, Snapshot]) -> None:
