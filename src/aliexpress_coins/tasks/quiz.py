@@ -68,7 +68,7 @@ from aliexpress_coins.tasks.browse import (
     row_not_found_detail,
 )
 from aliexpress_coins.tasks.catalogue import AllowedTaskSpec, TaskCategory
-from aliexpress_coins.tasks.discovery import BoostList, DiscoveryRoute, RosterEntry, open_boost_list
+from aliexpress_coins.tasks.discovery import BoostList, RosterEntry, open_boost_list
 from aliexpress_coins.tasks.dispatch import authorization_of
 from aliexpress_coins.tasks.errors import TaskError
 from aliexpress_coins.tasks.quiz_bank import (
@@ -88,6 +88,7 @@ from aliexpress_coins.tasks.surface import (
     has_task_rows,
     is_boost_page,
     is_empty_boost,
+    is_task_surface,
 )
 
 __all__ = [
@@ -501,7 +502,11 @@ def run_quiz_task(
         logger=log,
     )
 
-    row, action, _badge = find_task_row(frame, entry.title)
+    row, action, _badge = find_task_row(
+        frame,
+        entry.surface_label,
+        subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
+    )
 
     if not settled:
         return _finish_failed(
@@ -1033,6 +1038,7 @@ def run_quiz_task(
             navigate=navigate,
             title=entry.title,
             frame=return_state.snapshot if return_state.snapshot is not None else current,
+            subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
             templates=templates,
             route=route,
             load_timeout=load_timeout,
@@ -1520,6 +1526,7 @@ def _verify_task_row(
     title: str,
     frame: Snapshot,
     *,
+    subtitle_patterns: Sequence[str] = (),
     templates: TemplateStore | None,
     route: SurfaceRoute,
     load_timeout: float,
@@ -1539,7 +1546,7 @@ def _verify_task_row(
     means no observation, never a re-guess.
     """
     del load_timeout  # the inline read is bounded by the caller's settle
-    first = _row_verdict(frame, title, trusted=False)
+    first = _row_verdict(frame, title, trusted=False, subtitle_patterns=subtitle_patterns)
     if first.decisive:
         return first, None, None
 
@@ -1584,7 +1591,12 @@ def _verify_task_row(
         )
 
     trusted = _trusted_surface(opened)
-    verdict = _row_verdict(opened.snapshot, title, trusted=trusted)
+    verdict = _row_verdict(
+        opened.snapshot,
+        title,
+        trusted=trusted,
+        subtitle_patterns=subtitle_patterns,
+    )
 
     if _on_coin_page(opened.snapshot):
         # The inline route was already on the coins page; no second entry.
@@ -1614,9 +1626,10 @@ def _row_verdict(
     title: str,
     *,
     trusted: bool,
+    subtitle_patterns: Sequence[str] = (),
 ) -> _Verdict:
     """Turn one frame into a completion verdict, strongest signal first."""
-    row, action, _badge = find_task_row(snapshot, title)
+    row, action, _badge = find_task_row(snapshot, title, subtitle_patterns=subtitle_patterns)
 
     if row is None:
         if trusted and is_boost_page(snapshot) and has_task_rows(snapshot):
@@ -1653,14 +1666,12 @@ def _trusted_surface(opened: BoostList) -> bool:
     """Whether the opened surface is a task list whose missing row means something."""
     if opened.empty or is_empty_boost(opened.snapshot):
         return False
-    if opened.route is DiscoveryRoute.BOOST:
-        return is_boost_page(opened.snapshot) and has_task_rows(opened.snapshot)
-    return _is_coin_page(opened.snapshot) and has_task_rows(opened.snapshot)
+    return is_task_surface(opened.snapshot) and has_task_rows(opened.snapshot)
 
 
 def _is_task_surface(snapshot: Snapshot) -> bool:
     """Whether a frame is the task list the roster was read from."""
-    return is_boost_page(snapshot) or _is_coin_page(snapshot)
+    return is_task_surface(snapshot)
 
 
 def _is_coin_page(snapshot: Snapshot) -> bool:

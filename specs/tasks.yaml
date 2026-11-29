@@ -72,6 +72,7 @@ allowed:
     label_patterns:
       - Take the coins quiz
       - Coins quiz
+      - Each correct answer grants you
     category: quiz
     wait_seconds: 0
     repeatable: false

@@ -111,7 +111,7 @@ scale comes from the frame's own text, never a stored pixel size.
 _CONTROL_SUFFIX = re.compile(r'(?:[·•|:~-]\s*)?(?:\(\s*\d+\s*\)?|(?:c\$|us\s*\$|\$|cs)\s*\d[\d.,]*)')
 """A bounded price/count/separator remainder after a button caption."""
 
-_PRODUCT_DETAIL = re.compile(r'\bitem\s+\d+\s*/\s*\d+\b')
+_PRODUCT_DETAIL = re.compile(r'\bitem\s+\d+\s*/\s*\d+(?!\d)')
 _PRODUCT_DETAIL_SAFE = frozenset({'add to cart', 'buy', 'buy now'})
 _COIN_REDEEM_LABEL = 'redeem'
 

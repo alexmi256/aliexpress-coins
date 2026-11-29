@@ -108,14 +108,15 @@ def test_every_state_names_labels_and_a_control(spec: dict[str, Any]) -> None:
             name = f'{flow["key"]}/{state.get("key")}'
             missing = [field for field in STATE_FIELDS if field not in state]
             assert not missing, f'{name} is missing {missing}'
-            assert state['identify'], f'{name} has no identifying labels'
+            assert state['identify'] or state.get('identify_any'), f'{name} has no identifying labels'
             assert state['surfaces'], f'{name} names no surface'
             assert state['control'], f'{name} has no control'
 
-            # `identify` and `absence` are the OCR contract: concrete labels, not
-            # prose or placeholders. A value that varies (a counter, a question
-            # prefix) belongs in `pattern`; a non-text marker in `visual`.
-            for label in [*state['identify'], *state.get('absence', [])]:
+            # `identify`/`identify_any` and `absence` are the OCR contract:
+            # concrete labels, not prose or placeholders. A value that varies (a
+            # counter, a question prefix) belongs in `pattern`; a non-text marker
+            # in `visual`.
+            for label in [*state['identify'], *state.get('identify_any', []), *state.get('absence', [])]:
                 assert isinstance(label, str), f'{name} has a non-string label'
                 assert label.strip(), f'{name} has a blank label'
                 assert '<' not in label, f'{name}: {label!r} is a placeholder'

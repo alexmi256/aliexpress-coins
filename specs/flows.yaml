@@ -2,8 +2,9 @@
 #
 # One entry per flow. A reader implements an executor by walking `states`,
 # `transitions` and `exit`. A state is matched only when every `identify` entry
-# is present and every `absence` entry is absent; `identify` and `absence` are
-# OCR text, matched case-insensitively on whole words, and `pattern` is a regex
+# is present, every `identify_any` alternative (when present) has at least one
+# match, and every `absence` entry is absent; these are OCR text, matched
+# case-insensitively on whole words, and `pattern` is a regex
 # over OCR text for a value that is not a fixed label (a counter, a question
 # prefix). `visual` names a non-text marker for a human reader and is never an
 # OCR match. `ocr_crop` (frame fractions) is the part of the frame a pattern is
@@ -46,6 +47,10 @@ conventions:
   deny: >-
     specs/tasks.yaml is checked before a flow starts. No flow here opens an
     order, cart, game, share or redeem control.
+  header: >-
+    `boost_list` is headed `Coins boost` before 2026-11-29 and `Earn more coins`
+    after it (issue #183). States whose only stable marker is the sheet header
+    use `identify_any` so either measured header satisfies the contract.
 
 flows:
   - key: surprise_items
@@ -159,8 +164,10 @@ flows:
       - key: row_gone
         status: reproduced
         surfaces: [boost_list]
-        identify:
+        identify: []
+        identify_any:
           - Coins boost
+          - Earn more coins
         absence:
           - Browse surprise items
         control: none
@@ -545,8 +552,10 @@ flows:
       - key: after_denial
         status: unobserved
         surfaces: [boost_list]
-        identify:
+        identify: []
+        identify_any:
           - Coins boost
+          - Earn more coins
         absence:
           - "Allow AliExpress to send you notifications?"
           - Receive timely notifications

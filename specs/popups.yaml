@@ -180,7 +180,11 @@ families:
     notes: >-
       The sheet is a page-level overlay with a drawn ✕ at the top right; the
       header back arrow also leaves it, but the ✕ is the glyph-only control
-      the corpus records. Closing it returns to the coin page.
+      the corpus records. Closing it returns to the coin page. On 2026-11-29 the
+      same sheet was renamed `Earn more coins` (issue #183); task executors
+      exclude this family by name, so the anchor rename cannot close the list
+      they are reading, but the corpus anchor remains the measured 2026-11-21
+      text until the new sheet has its own reviewed popup frame.
 
   - family: promo_bundle_deals_badge
     when: >-

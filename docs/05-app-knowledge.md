@@ -1,7 +1,7 @@
 # 05 — What the app actually does
 
 Observed behaviour of AliExpress `8.180.1` on the reference tablet (`T3_US`, Android 15, Canada /
-`en`). Measured 2026-11-19 through 2026-11-26; reviewed flow fixtures live under `tests/data/flows/`.
+`en`). Measured 2026-11-19 through 2026-11-29; reviewed flow fixtures live under `tests/data/flows/`.
 
 Legend: ✅ observed · ⬜ inferred from an observation · ❓ unknown.
 
@@ -22,14 +22,17 @@ Legend: ✅ observed · ⬜ inferred from an observation · ❓ unknown.
 | bare `/p/coin-index/` ❌ | `am start -d https://www.aliexpress.com/p/coin-index/…` | blank WebView | Missing `aliexpress://goto?url=` wrapper. |
 
 `AdcActivity` renders either the **plain/shortcut** layout (header, redeem card, `Daily coins`
-streak, mini-game tiles, feed — inline task rows may be absent) or the **widget** layout (adds
-`Collect` and inline rows). Because inline rows are conditional, the runner opens the fuller
-`Coins boost` list (`Earn more`) and treats inline rows as a partial subset.
+streak, mini-game tiles, feed — inline task rows may be absent), the **widget** layout (adds
+`Collect` and inline rows), or, since 2026-11-29, the **inline summary** layout: a four-row
+`Daily coins` summary whose rows are an entry point, not a dispatchable list (§4f). Because inline
+rows are conditional and the summary is entry-only, the runner opens the fuller `Earn more coins`
+sheet (older layout: `Coins boost`) and treats inline rows as a partial subset.
 
 ## 4. The task surface ✅
 
-Tasks appear inline and on **`Coins boost`** (`Earn more`). The roster is server-driven and rotates
-between loads (e.g., `Browse surprise items` rotated to `Search for what you love` after completion).
+Tasks appear inline and on the boost sheet — `Coins boost` before 2026-11-29, `Earn more coins`
+after it (both accepted, §4f). The roster is server-driven and rotates between loads (e.g.,
+`Browse surprise items` rotated to `Search for what you love` after completion).
 
 | task | subtitle | reward | progress | policy / executor |
 |---|---|---|---|---|
@@ -59,7 +62,7 @@ land-then-return completion contract are recorded in §5.
 
 ### 4b. The stuck state (`empty_boost`) ✅
 
-- **Detection:** `Coins boost` header + `"There's nothing here yet"` + zero task rows (never a
+- **Detection:** boost sheet header (`Coins boost` or `Earn more coins`) + `"There's nothing here yet"` + zero task rows (never a
   legitimate empty day because refused tasks are always listed).
 - **Cause:** firing the shortcut intent as a **cold start** (`force-stop` → intent: 4/4 empty;
   `FirstActivity` + ~10 s settle → intent: 2/2 populated; warm app + intent: 3/3 populated).
@@ -223,6 +226,60 @@ resembling either the title or the subtitle, so there is nothing for OCR to matc
 subtitle prefixes are kept as additional patterns so a changed suffix still matches if the row
 returns; the full copy remains unmeasured (§4e table: row offer ❓).
 
+### 4f. The 2026-11-29 layout: `Earn more coins` and the inline summary ✅/⬜/❓ (#183)
+
+The app changed underneath the collector on 2026-11-29. The change is server-side and was measured
+on the reference account in run `20261129T192349Z`; the issue's screenshots are
+`20261129-after-run.png` (inline page) and `20261129-earnmore.png` (the sheet). Supervised runs
+`20261129T202058Z`, `20261129T202715Z` and `20261129T205320Z` then recognised the new sheet, read
+11–13 rows across its scroll, claimed `sponsored_items` (six rounds) and `surprise_items`, and
+returned to the summary. The two live frames committed here are
+[`earn_more_coins_issue_183_sheet.png`](../tests/data/flows/earn_more_coins_issue_183_sheet.png) and
+[`inline_summary_issue_183.png`](../tests/data/flows/inline_summary_issue_183.png), captured on
+2026-11-29 after the supervised run and masked for account data
+([`tests/data/flows/README.md`](../tests/data/flows/README.md)).
+
+| fact | status | evidence |
+|---|---|---|
+| the boost sheet header is now `Earn more coins` | ✅ observed | the 2026-11-29 sheet screenshot and the run's route timeout for the old header; no `Coins boost` text on the new sheet |
+| the old `Coins boost` header still works as a fallback | ⬜ inferred | the change may be staged per account; both headers are accepted and the old fixture still classifies |
+| the sheet shows four rows on its first screenful and scrolls to more | ✅ observed | the live sheet frame shows the first screenful; the roster's scroll read the rows below it (§4c/#149) |
+| the four visible rows are `Take the coins quiz`, `Explore sponsored items`, `Browse surprise items`, `Place an order on this page` | ✅ observed | the live 2026-11-29 sheet frame; the same four families appear on the inline summary |
+| row `GO` controls are pale yellow and the progress badge is red | ✅ observed | the 2026-11-29 sheet screenshot; the style is never an identifier |
+| `GO` is resolved by label/role, so a recolour cannot break dispatch | ✅ enforced | `find_action_in_row` matches the text label; no red/pale-yellow pixel is read. The pale control OCRs as `GO`, `GD` or `OD` (confidence ≈0.5–0.7), so those measured whole-box variants are accepted as the same label. Replayed by `tests/test_issue_183_new_ui.py` |
+| a task title split from its button by the taller row is rejoined | ✅ observed / ✅ enforced | the live sheet's title-to-`GO` gap is ≈115 px against a 112.5 px frame-derived band; the roster rejoins a known task title immediately above an action row with no title of its own, so `Take the coins quiz` is not read as `Each correct answer grants you` (#183) |
+| the inline page is a four-row `Daily coins` summary | ✅ observed | the 2026-11-29 inline screenshot: four task lines with gold `+1` pills, `Tomorrow` / `Day 9` chips and `7 days streak` |
+| the inline summary rows are **not** a dispatch source | ✅ observed consequence | run `20261129T192349Z` dispatched `surprise_items` and `sponsored_items` from the fallback and both failed with `task_surface_unavailable`; those rows are entry points to the sheet |
+| the old inline page (rows with `GO`) remains a dispatchable fallback | ✅ observed | the measured pages through 2026-11-26; the new classifier only excludes a `days streak` page with no action-bearing task row |
+| the full sheet row set | ✅ observed | live runs `20261129T202058Z` (11 rows), `20261129T202715Z` and `20261129T205320Z` (13 rows across three samples) read `Take the coins quiz`, `Explore sponsored items`, `Browse surprise items`, `Place an order on this page`, `Water to win a US $0.10 prize`, `View Super discounts`, `Check in to win Shopping credits`, `Browse recently viewed items`, `Visit the page via coins`, `Share coins with friends`, `Add & start using our widget` plus partial rotated labels; the four-row screenshot is only the first screenful |
+| `sponsored_items` and `surprise_items` were claimable and claimed in live runs | ✅ observed | `20261129T202715Z` completed `sponsored_items` six times (`1/6 → 6/6`, then `row_gone`), and `20261129T205320Z` completed `surprise_items` (`counter_complete`) after the title/button rejoin; both taps used the pale-yellow control read as `GD`/`OD` |
+
+The classifier accepts either sheet header. The inline summary is identified structurally: it is a
+coin page with the `days streak` caption and **no catalogued task row carrying its own action**. That
+test deliberately does not rely on the streak caption alone, because the old coin page already had
+day chips and a `Days streak` caption (`tests/data/states/coins_search_row.png`). A page with a real
+`GO` row stays a legitimate roster; the summary is reported as `inline_summary`, its rows are kept
+for the report, and `dispatchable_entries` is empty so no executor can be handed one. The dry run
+reports `surface_inline_summary`, and the night stays incomplete instead of claiming an empty day.
+
+**Accepted limitation:** an old-layout inline page that is *already fully claimed* also has no `GO`
+and may carry the `Days streak` caption, so it matches the structural summary test. It is never
+redispatched, but it is reported incomplete rather than as a finished day. No guaranteed work is
+lost because it offers no action; the reconstruction
+[`old_inline_all_claimed_issue_183.png`](../tests/data/flows/old_inline_all_claimed_issue_183.png)
+pins that behaviour. A stronger summary-only marker was not observed in the retained frames.
+
+The row→task map carries the surface's own label (`RosterEntry.title` / `surface_label`), so an
+executor never searches for a catalogue title the screen does not print. The surprise re-entry path
+now takes the dispatched row's label instead of the hard-coded `Browse surprise items`, which was the
+second failure in this run when the sheet's wording differed.
+
+
+After the title/button rejoin and the summary-page balance fix, live run `20261129T220414Z`
+completed the shortcut row from the inline summary (`187 -> 188` by `balance_delta`) and exited `0`.
+Its night was still `incomplete_roster` only because `daily_checkin`, `learn_to_save` and
+`notifications` were not offered in any read; no offered allowed row was left unclaimed.
+
 ## 5. Reward mechanics ✅
 
 - **Daily check-in (two independent claims) ✅:** streak-row `Collect` (+2 coins, disappears) and
@@ -318,7 +375,10 @@ returns; the full copy remains unmeasured (§4e table: row offer ❓).
 - **`Browse surprise items` ✅ (2026-11-22):** two rounds of three distinct products (`N/2` row,
   `N/3` counter). Tapping a tile opens `AIProductDetailActivity` (`Item 1/n`, `Add to cart` /
   `Buy now` — **never tapped**); **BACK** increments the counter per **distinct product**, not per
-  tap ([`01-recon-findings.md`](01-recon-findings.md) §7c). The counter is re-read until it stops
+  tap ([`01-recon-findings.md`](01-recon-findings.md) §7c). On 2026-11-29 the page OCR merged the
+  counter and the review link into `Item 1/6Review I Color`; the detail-page marker now accepts a
+  digit immediately followed by a word, so the page's legitimate `Add to cart` banner is exempt
+  again instead of aborting the run (#183). The counter is re-read until it stops
   changing within a bounded deadline, because a credit can arrive in more than one increment; a
   tile that leaves it unchanged is inert and the round fails `progress_unchanged` rather than being
   recorded. Scrolling for unseen products moves the header and pill off-screen; the
@@ -456,3 +516,5 @@ verification → return to coins page → `balance-after` → report. See
 | Whether the quiz question set is finite ❓ | question-bank hit rate | observe `data/quiz_bank.json` growth |
 | Which step credits `Visit the page via coins shortcut`? ⬜ | the observed +1 followed a home-screen shortcut launch, while a plain URI fired after creating the shortcut did not credit immediately; #158 fires the shortcut's own persisted launcher intent, and the live run `20261127T145922Z` bracketed the task at `151 -> 152` with the row gone (exact instant between the intent and the first page read still not isolated) | repeat with frame timestamps around the launcher intent if the exact instant matters (#130, #158) |
 | When is `Learn to save money with Coins Credits` offered? ❓ | it was absent from 15 full reads on 2026-11-26 while the catalogue still called it claimable; the destination, timer and reward are unverified (§4e) | sample another day/window and check whether the account completed it before the daily-state era; do not remove the catalogue row just to close a night (#159) |
+| Is the 2026-11-29 layout staged per account, and does the old `Coins boost` sheet still reach some accounts? ❓ | both headers are accepted, but only one account was measured; a per-account split would explain why the rename looked abrupt | run on another account/device or watch the same account across a rollout and record the header in `run.json` (#183) |
+| Do the inline summary rows ever carry a real `GO`? ❓ | the measured summary is entry-only; a variant with an action would change whether inline is dispatchable | capture the inline page on a day with unclaimed rows and a freshly reloaded account (#183) |

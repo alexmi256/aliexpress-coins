@@ -59,7 +59,8 @@ Row-parsing fixtures use the measured geometry (`docs/01-recon-findings.md` §7b
 
 - **Absence is not evidence:** a task completes only on a positive signal (progress badge advanced,
   control flipped to completed, balance delta, or row gone from a complete surface such as the
-  populated `Coins boost` list). The inline coin page is a partial subset; a missing row there
+  populated `Coins boost` / `Earn more coins` list). The inline coin page is a partial subset; a
+  missing row there
   proves nothing. A false `completed` is worse than `unverified`.
 - **No effect observed ≠ effect unknown:** an unchanged, settled frame after a tap proves the tap
   was swallowed (`unverified_pre_action`) and may be retried once (two attempts total) with the

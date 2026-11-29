@@ -35,7 +35,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -77,6 +77,7 @@ from aliexpress_coins.tasks.surface import (
     is_boost_page,
     is_search_landing,
     is_search_results,
+    is_task_surface,
 )
 
 __all__ = [
@@ -520,7 +521,11 @@ def run_search_task(
             logger=log,
         )
 
-    row, action, fresh_badge = find_task_row(frame, entry.title)
+    row, action, fresh_badge = find_task_row(
+        frame,
+        entry.surface_label,
+        subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
+    )
     badge = fresh_badge if fresh_badge is not None else entry.progress
     badge_before = badge
     if row is None or action is None:
@@ -563,7 +568,11 @@ def run_search_task(
 
     try:
         for round_index in range(1, remaining + 1):
-            row, action, fresh_badge = find_task_row(current, entry.title)
+            row, action, fresh_badge = find_task_row(
+                current,
+                entry.surface_label,
+                subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
+            )
             if fresh_badge is not None:
                 current_badge = fresh_badge
             if action is None:
@@ -879,6 +888,7 @@ def run_search_task(
                 current,
                 entry.title,
                 previous_badge,
+                subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
                 timeout=badge_timeout,
                 interval=interval,
                 clock=clock,
@@ -1134,6 +1144,7 @@ def _await_badge(
     title: str,
     before: ProgressBadge | None,
     *,
+    subtitle_patterns: Sequence[str] = (),
     timeout: float,
     interval: float,
     clock: Callable[[], float],
@@ -1145,7 +1156,7 @@ def _await_badge(
     is only conclusive on a populated boost list, which the caller checks.
     """
     current = snapshot
-    row, _, badge = find_task_row(current, title)
+    row, _, badge = find_task_row(current, title, subtitle_patterns=subtitle_patterns)
     if before is None:
         return current, badge, row is not None
     expected = min(before.completed + 1, before.total)
@@ -1156,7 +1167,7 @@ def _await_badge(
             break
         sleep(min(interval, max(0.0, deadline - now)))
         current = _capture(capture)
-        row, _, badge = find_task_row(current, title)
+        row, _, badge = find_task_row(current, title, subtitle_patterns=subtitle_patterns)
     return current, badge, row is not None
 
 
@@ -1200,7 +1211,7 @@ def _allowed_spec(entry: RosterEntry) -> AllowedTaskSpec:
 
 
 def _is_task_surface(snapshot: Snapshot) -> bool:
-    return is_boost_page(snapshot) or _is_coin_page(snapshot)
+    return is_task_surface(snapshot)
 
 
 def _is_coin_page(snapshot: Snapshot) -> bool:
