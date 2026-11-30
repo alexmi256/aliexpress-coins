@@ -325,8 +325,16 @@ Read it like this:
   remain explicit refusals alongside the games and review rules. A refusal is a safety feature, not
   a failure.
 - **roster warnings** name visible `GO` buttons that did not become task rows, or known task titles
-  that could not be split from another row's copy. A recovered split is still reported; an
-  incomplete read keeps the night open instead of letting a swallowed row prove the day is done.
+  that could not be split from another row's copy. `roster.unassigned_action_count` counts every
+  action no roster entry owns, including a split-failure orphan whose title shared one OCR box with
+  another row; the control is withheld rather than assigned to the container row. When the shared
+  action was found on a row with a different title, that row is named in the failure's
+  `attributed_to` field and in the warning, so an allowed label wearing another card's control is
+  visible instead of silently dispatched. The control stays withheld for that catalogue family even
+  when a later sample uses another allowed label for the same row. A later rotation sample that does
+  not repeat the failure does not clear it: the failure and its orphan count survive the merged
+  roster, so the control stays withheld. A recovered split is still reported; an incomplete read
+  keeps the night open instead of letting a swallowed row prove the day is done.
 - **`taps_issued: 0`** is the proof that the dry run did not touch the app.
 
 A dry run exits `0` only when it positively read a complete roster. Any unreadable surface — still
