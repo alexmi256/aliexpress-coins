@@ -213,6 +213,7 @@ class SafetyGuard:
         self._task_depth = 0
         self._task_label: str | None = None
         self._task_key: str | None = None
+        self._surprise_grid_labels: set[str] = set()
         self._streak_fingerprint: str | None = None
         self._streak = 0
         self._recovering = 0
@@ -247,6 +248,7 @@ class SafetyGuard:
         self._task_depth = 0
         self._task_label = None
         self._task_key = None
+        self._surprise_grid_labels.clear()
         self._disarmed = True
         self._recovering = 0
         self._reset_streak()
@@ -263,6 +265,7 @@ class SafetyGuard:
         self._task_depth += 1
         self._task_label = label
         self._task_key = key
+        self._surprise_grid_labels.clear()
         self._reset_streak()
         try:
             yield
@@ -271,6 +274,7 @@ class SafetyGuard:
             if self._task_depth == 0:
                 self._task_label = None
                 self._task_key = None
+                self._surprise_grid_labels.clear()
             self._reset_streak()
 
     @contextmanager
@@ -312,7 +316,14 @@ class SafetyGuard:
         self.last_screen = report
 
         if self.task_running:
-            matches = _dangerous_control_matches(snapshot, self.catalogue, task_key=self._task_key)
+            if self._task_key == _SURPRISE_TASK_KEY:
+                self._remember_surprise_grid(snapshot)
+            matches = _dangerous_control_matches(
+                snapshot,
+                self.catalogue,
+                task_key=self._task_key,
+                known_grid_labels=self._surprise_grid_labels,
+            )
             if matches:
                 _box, span = matches[0]
                 label = ' '.join(span.split())
@@ -335,6 +346,20 @@ class SafetyGuard:
             self._track_unexpected(report, unexpected=_is_unexpected(snapshot, classification.state, surface))
         self._check_balance(snapshot, report)
         return snapshot
+
+    def _remember_surprise_grid(self, snapshot: Snapshot) -> None:
+        """Keep the card labels from a proven surprise grid for this task.
+
+        The same headerless card shape is both the executor's lost feed and the
+        grid after its header scrolls away. The guard can tell them apart only
+        with the labels the task already read on the header grid, so it remembers
+        them rather than treating every card page as the lost feed (#187).
+        """
+        from aliexpress_coins.tasks.surprise import find_surprise_tiles, is_surprise_grid
+
+        if not is_surprise_grid(snapshot):
+            return
+        self._surprise_grid_labels.update(tile.normalized_label for tile in find_surprise_tiles(snapshot))
 
     def _track_unexpected(self, screen: ScreenReport, *, unexpected: bool) -> None:
         """Count consecutive sightings of the same unexpected screen."""
@@ -404,6 +429,7 @@ def find_dangerous_controls(
     catalogue: TaskCatalogue | None = None,
     *,
     task_key: str | None = None,
+    known_grid_labels: Collection[str] = (),
 ) -> tuple[TextBox, ...]:
     """Return the OCR boxes that name a live buy/checkout/cart/redeem caption.
 
@@ -414,8 +440,11 @@ def find_dangerous_controls(
     detail page is exempt for its two purchase buttons because the task visits
     that page deliberately and never taps them; the surprise task's lost card
     feed gets the same two-caption exemption so the executor can re-enter the
-    grid. Any other dangerous control on either surface still aborts. With a
-    catalogue, the labels of *denied* task rows
+    grid. That feed exemption requires ``known_grid_labels`` from a header grid:
+    without them the same headerless shape is treated conservatively as the
+    scrolled grid, whose page-level controls stay live. Any other dangerous
+    control on either surface still aborts. With a catalogue, the labels of
+    *denied* task rows
     are exempt (policy refuses those rows); a purchase label beside an allowed
     row is still a live control.
 
@@ -425,7 +454,15 @@ def find_dangerous_controls(
     resolver places them inside a card's image band; a caption in page chrome,
     a card action area, or any other task remains live.
     """
-    return tuple(box for box, _span in _dangerous_control_matches(snapshot, catalogue, task_key=task_key))
+    return tuple(
+        box
+        for box, _span in _dangerous_control_matches(
+            snapshot,
+            catalogue,
+            task_key=task_key,
+            known_grid_labels=known_grid_labels,
+        )
+    )
 
 
 def _dangerous_control_matches(
@@ -433,10 +470,11 @@ def _dangerous_control_matches(
     catalogue: TaskCatalogue | None = None,
     *,
     task_key: str | None = None,
+    known_grid_labels: Collection[str] = (),
 ) -> tuple[tuple[TextBox, str], ...]:
     """Live controls with the exact text span that produced each match."""
     product_detail = _is_product_detail(snapshot)
-    lost_card = _is_surprise_lost_card(snapshot, task_key)
+    lost_card = _is_surprise_lost_card(snapshot, task_key, known_grid_labels)
     skip_ids = _refused_row_labels(snapshot, catalogue)
     skip_ids.update(_product_imagery_caption_ids(snapshot, task_key))
     found: list[tuple[TextBox, str]] = []
@@ -529,19 +567,29 @@ def _product_imagery_caption_ids(snapshot: Snapshot, task_key: str | None) -> se
     return {id(box) for box, _tile in find_imagery_captions(snapshot)}
 
 
-def _is_surprise_lost_card(snapshot: Snapshot, task_key: str | None) -> bool:
+def _is_surprise_lost_card(
+    snapshot: Snapshot,
+    task_key: str | None,
+    known_grid_labels: Collection[str],
+) -> bool:
     """Whether the surprise task is on the measured lost recommendation feed.
 
     The feed is not a task surface, so its real purchase captions are withheld
-    and the executor re-enters the grid instead of aborting (#187). The import is
-    lazy for the same reason as the imagery pairing: the guard stays below the
-    task layer at import time, and only this executor can identify the drift.
+    and the executor re-enters the grid instead of aborting (#187). The same
+    headerless card shape can be the surprise grid after its header scrolled
+    away; a frame matching the labels already read on the header grid is that
+    grid, not a lost feed, and its page-level controls stay live. Without those
+    labels the guard cannot prove a drift, so it stays conservative and does not
+    exempt the frame. The import is lazy for the same reason as the imagery
+    pairing: the guard stays below the task layer at import time.
     """
-    if task_key != _SURPRISE_TASK_KEY:
+    if task_key != _SURPRISE_TASK_KEY or not known_grid_labels:
         return False
-    from aliexpress_coins.tasks.surprise import _is_lost_card_surface
+    from aliexpress_coins.tasks.surprise import _is_lost_card_surface, _is_scrolled_grid
 
-    return _is_lost_card_surface(snapshot)
+    if not _is_lost_card_surface(snapshot):
+        return False
+    return not _is_scrolled_grid(snapshot, set(known_grid_labels))
 
 
 def _control_caption(text: str) -> str | None:

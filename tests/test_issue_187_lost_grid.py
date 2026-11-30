@@ -697,8 +697,9 @@ def test_a_buy_control_on_the_lost_feed_is_withheld_and_the_feed_is_recovered(
     from aliexpress_coins.control.popups import load_popup_corpus
 
     feed = _feed_with_buy_now()
+    known_grid = {product.casefold() for product in PRODUCTS}
     assert _is_lost_card_surface(feed) is True
-    assert find_dangerous_controls(feed, task_key='surprise_items') == ()
+    assert find_dangerous_controls(feed, task_key='surprise_items', known_grid_labels=known_grid) == ()
 
     guard = SafetyGuard(catalogue=catalogue)
     world = _feed_drift_world(feed)
@@ -753,3 +754,34 @@ def test_a_product_page_without_an_item_counter_is_retreated_and_the_round_conti
     assert result.lost_surface_recoveries == 0
     assert 'retreated from 3 product page(s)' in result.detail
     assert guard.streak == 0
+
+
+def test_a_buy_control_on_a_headerless_scrolled_grid_still_aborts(
+    catalogue: TaskCatalogue,
+) -> None:
+    scrolled = _snapshot(
+        _box('Product A', 90, 600, 490, 655),
+        _box('Product B', 690, 600, 1090, 655),
+        _box('C$12.99', 90, 700, 300, 750),
+        _box('C$13.99', 690, 700, 900, 750),
+        _box('Buy now', 400, 1800, 700, 1860),
+    )
+    known_grid = {product.casefold() for product in PRODUCTS}
+
+    assert [box.text for box in find_dangerous_controls(scrolled, task_key='surprise_items')] == ['Buy now']
+    assert [
+        box.text
+        for box in find_dangerous_controls(
+            scrolled,
+            task_key='surprise_items',
+            known_grid_labels=known_grid,
+        )
+    ] == ['Buy now']
+
+    guard = SafetyGuard(catalogue=catalogue)
+    with guard.task(SURPRISE_TITLE, key='surprise_items'):
+        guard.inspect(_grid_frame(0))
+        with pytest.raises(RunAborted) as raised:
+            guard.inspect(scrolled)
+
+    assert raised.value.code is AbortCode.DANGEROUS_CONTROL
