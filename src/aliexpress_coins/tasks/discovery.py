@@ -3025,12 +3025,16 @@ def merge_orphan_known_titles(
     The 2026-11-29 sheet renders taller rows: the title-to-``GO`` centre gap is
     about 115 px while the frame-derived band is 112.5 px, so the title is left
     in its own action-less row and the button row names only the subtitle
-    (issue #183).
+    (issue #183). The 2026-11-30 card is taller still (title-to-``GO`` centre gap
+    about 116 px against a 113.6 px band) and stacks the badge and the ``+1``
+    marker around the subtitle, so ``GO`` also splits the subtitle's own lines
+    (issue #189).
 
     A merge is allowed only when the two rows came from one raw OCR card and the
-    lower row carries one of that title's catalogue subtitle aliases. Proximity
-    alone is not evidence: a known title whose control failed to render must not
-    borrow the next task row's button, or default-deny could be bypassed.
+    lower row is provably that card's body: it carries a catalogue subtitle
+    alias, a progress badge, or a reward marker. Proximity alone is not
+    evidence: a known title whose control failed to render must not borrow the
+    next task row's button, or default-deny could be bypassed.
     """
     cluster_of = _cluster_index(snapshot)
     hints = subtitle_patterns or {}
@@ -3046,7 +3050,8 @@ def merge_orphan_known_titles(
             and _cluster_identity(row, cluster_of) == _cluster_identity(following, cluster_of)
         )
         has_subtitle = following is not None and any(
-            normalize(pattern) in normalize(following.text) for pattern in hints.get(title or '', ())
+            normalize(pattern) in normalize(_card_copy_text(following, action_labels))
+            for pattern in hints.get(title or '', ())
         )
         if (
             find_action_in_row(row, action_labels) is None
@@ -3057,7 +3062,7 @@ def merge_orphan_known_titles(
             and following.top - row.bottom <= tolerance
             and not any(_whole_known_title(box.text) is not None for box in following.boxes)
             and same_card
-            and has_subtitle
+            and (has_subtitle or _has_card_marker(following, action_labels))
         ):
             merged.append(Row((*row.boxes, *following.boxes)))
             index += 2
@@ -3065,6 +3070,38 @@ def merge_orphan_known_titles(
         merged.append(row)
         index += 1
     return merged
+
+
+def _card_copy_text(row: Row, action_labels: Sequence[str]) -> str:
+    """The card copy in a row, without the control, badge or reward marker.
+
+    ``GO`` can sit between the two lines of a wrapped subtitle, so matching a
+    subtitle alias against ``row.text`` would make the alias look absent. Only
+    the box that carries the action is removed; every other text line is joined
+    in reading order.
+    """
+    action = find_action_in_row(row, action_labels)
+    return ' '.join(
+        box.text.strip()
+        for box in row.boxes
+        if box is not action and not _is_reward_text(box.text) and parse_progress_badge(box.text) is None
+    )
+
+
+def _has_card_marker(row: Row, action_labels: Sequence[str]) -> bool:
+    """Whether a card row carries its own progress badge or ``+1`` reward.
+
+    The new sheet prints ``0/2`` above the control and ``+1`` below it; a bare
+    title followed by another row's button prints neither. The marker is
+    evidence that the row is a card body, not a separate task whose own control
+    failed to render.
+    """
+    return any(
+        box.score >= DEFAULT_MIN_OCR_SCORE
+        and not _is_action_text(box.text, action_labels)
+        and (parse_progress_badge(box.text) is not None or _is_reward_text(box.text))
+        for box in row.boxes
+    )
 
 
 def _split_known_title_row(

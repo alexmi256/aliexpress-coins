@@ -1,0 +1,232 @@
+"""The 2026-11-30 card layout: title, optional badge, ``+1``, subtitle, ``GO`` (#189).
+
+The measured failure was the card reader, not reconciliation. On the sheet the
+title-to-``GO`` centre gap is about 116 px while the frame-derived action band is
+113.6 px, so the splitter left the title in its own action-less row. ``Search
+for what you love`` therefore became a card-structure failure and ``Browse
+recently viewed items`` was read from its subtitle, while the run had nothing to
+dispatch.
+
+These tests replay the two live 2026-11-30 frames through the real roster
+reader and the browse executor's row lookup. They never reach a device. The
+frames are full 1200x2000 captures; the balance pill is masked and their
+provenance is recorded in ``tests/data/flows/README.md``.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from aliexpress_coins.perception.geometry import DeviceGeometry
+from aliexpress_coins.perception.layout import parse_progress_badge
+from aliexpress_coins.perception.ocr import RapidOcrEngine
+from aliexpress_coins.perception.snapshot import Snapshot, TextBox
+from aliexpress_coins.tasks.browse import find_task_row
+from aliexpress_coins.tasks.catalogue import TaskCatalogue, load_task_catalogue
+from aliexpress_coins.tasks.discovery import (
+    DiscoveryRoute,
+    Roster,
+    enumerate_roster,
+    merge_rosters,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+FLOWS = ROOT / 'tests' / 'data' / 'flows'
+CATALOGUE_PATH = ROOT / 'specs' / 'tasks.yaml'
+CAPTURED_AT = datetime(2026, 11, 30, 19, 36, tzinfo=UTC)
+SHEET_TOP = FLOWS / 'earn_more_coins_issue_189_sheet_top.png'
+SHEET_BOTTOM = FLOWS / 'earn_more_coins_issue_189_sheet_bottom.png'
+
+
+def _box(
+    text: str,
+    left: float,
+    top: float,
+    right: float,
+    bottom: float,
+    score: float = 0.99,
+) -> TextBox:
+    return TextBox(
+        text=text,
+        box=((left, top), (right, top), (right, bottom), (left, bottom)),
+        score=score,
+    )
+
+
+def _snapshot(*boxes: TextBox, size: tuple[int, int] = (1200, 2000)) -> Snapshot:
+    return Snapshot(
+        image=Image.new('RGB', size, 'white'),
+        boxes=boxes,
+        captured_at=CAPTURED_AT,
+        geometry=DeviceGeometry.from_frame(*size, density=240, sdk=35),
+    )
+
+
+def _load(path: Path, engine: RapidOcrEngine) -> Snapshot:
+    with Image.open(path) as opened:
+        image = opened.convert('RGB')
+    return Snapshot(
+        image=image,
+        boxes=engine.read(image),
+        captured_at=CAPTURED_AT,
+        geometry=DeviceGeometry.from_frame(image.width, image.height, density=240, sdk=35),
+    )
+
+
+@pytest.fixture(scope='module')
+def engine() -> RapidOcrEngine:
+    return RapidOcrEngine()
+
+
+@pytest.fixture(scope='module')
+def catalogue() -> TaskCatalogue:
+    return load_task_catalogue(CATALOGUE_PATH)
+
+
+@pytest.fixture(scope='module')
+def frames(engine: RapidOcrEngine) -> dict[str, Snapshot]:
+    return {
+        'top': _load(SHEET_TOP, engine),
+        'bottom': _load(SHEET_BOTTOM, engine),
+    }
+
+
+def _union(frames: dict[str, Snapshot], catalogue: TaskCatalogue) -> Roster:
+    rosters = [enumerate_roster(frame, catalogue, route=DiscoveryRoute.BOOST) for frame in frames.values()]
+    merged = rosters[0]
+    for roster in rosters[1:]:
+        merged = merge_rosters(merged, roster)
+    return merged
+
+
+def test_all_six_rows_parse_from_the_recorded_frames(
+    frames: dict[str, Snapshot],
+    catalogue: TaskCatalogue,
+) -> None:
+    roster = _union(frames, catalogue)
+    entries = {entry.title: entry for entry in roster.entries}
+
+    search = entries['Search for what you love']
+    assert search.key == 'search_for_what_you_love'
+    assert search.action is not None
+    assert search.progress_text == '0/2'
+    assert search.subtitle == 'Earn by using keywords to explore items'
+
+    order = entries['Place an order on this page']
+    assert order.denied
+    assert order.rule == 'spending_order'
+    assert order.progress_text == '0/3'
+
+    recently = entries['Browse recently viewed items']
+    assert recently.key == 'recently_viewed'
+    assert recently.action is not None
+    assert recently.subtitle == 'Coins deal on viewed, in-cart items'
+
+    checkin = entries['Check in to win Shopping']
+    assert checkin.key == 'shopping_credits_checkin'
+    assert checkin.action is not None
+
+    water = entries['Water to win a US $0.10 prize']
+    assert water.denied
+    assert water.rule == 'currency_water'
+
+    share = entries['Share coins with friends']
+    assert share.denied
+    assert share.rule == 'social'
+    assert share.progress_text == '0/3'
+
+    assert roster.card_structure_failures == 0
+    assert roster.unreadable_count == 0
+    assert roster.warning is None
+    assert {entry.title for entry in roster.dispatchable_entries} == {
+        'Search for what you love',
+        'Browse recently viewed items',
+        'Check in to win Shopping',
+    }
+
+
+def test_a_card_without_a_progress_badge_still_parses(
+    frames: dict[str, Snapshot],
+    catalogue: TaskCatalogue,
+) -> None:
+    roster = enumerate_roster(frames['top'], catalogue, route=DiscoveryRoute.BOOST)
+    entry = next(entry for entry in roster.entries if entry.title == 'Browse recently viewed items')
+
+    assert entry.progress is None
+    assert entry.progress_text is None
+    assert entry.action is not None
+    assert entry.dispatchable
+
+
+def test_the_reward_marker_is_not_read_as_the_progress_badge(
+    frames: dict[str, Snapshot],
+    catalogue: TaskCatalogue,
+) -> None:
+    roster = enumerate_roster(frames['top'], catalogue, route=DiscoveryRoute.BOOST)
+    search = next(entry for entry in roster.entries if entry.title == 'Search for what you love')
+
+    assert parse_progress_badge('+1') is None
+    assert search.progress_text == '0/2'
+    assert any(box.text == '+1' for box in search.row.boxes)
+
+
+def test_the_executor_finds_the_action_on_the_new_card(
+    frames: dict[str, Snapshot],
+    catalogue: TaskCatalogue,
+) -> None:
+    roster = enumerate_roster(frames['top'], catalogue, route=DiscoveryRoute.BOOST)
+    for title in ('Search for what you love', 'Browse recently viewed items'):
+        entry = next(entry for entry in roster.entries if entry.title == title)
+        assert entry.spec is not None
+        row, action, badge = find_task_row(
+            frames['top'],
+            title,
+            subtitle_patterns=entry.spec.label_patterns,
+        )
+        assert row is not None, title
+        assert action is not None, title
+        assert action.text.strip().casefold() in {'go', 'g0', 'gd', 'od'}
+
+    recently = next(entry for entry in roster.entries if entry.title == 'Browse recently viewed items')
+    assert recently.spec is not None
+    _, _, badge = find_task_row(
+        frames['top'],
+        'Browse recently viewed items',
+        subtitle_patterns=recently.spec.label_patterns,
+    )
+    assert badge is None
+
+
+def test_a_titled_card_with_broken_structure_is_named_not_dropped(
+    catalogue: TaskCatalogue,
+) -> None:
+    frame = _snapshot(_box('Search for what you love', 247, 655, 727, 706))
+
+    roster = enumerate_roster(frame, catalogue, route=DiscoveryRoute.BOOST)
+
+    assert roster.card_structure_failures == 1
+    assert roster.card_structure_titles == ('Search for what you love',)
+    assert roster.warning == ("'Search for what you love' had no readable card structure and were not counted")
+    assert roster.incomplete is True
+
+
+def test_an_unreadable_card_survives_a_later_read(
+    frames: dict[str, Snapshot],
+    catalogue: TaskCatalogue,
+) -> None:
+    broken = enumerate_roster(
+        _snapshot(_box('Search for what you love', 247, 655, 727, 706)),
+        catalogue,
+        route=DiscoveryRoute.BOOST,
+    )
+    later = enumerate_roster(frames['bottom'], catalogue, route=DiscoveryRoute.BOOST)
+
+    merged = merge_rosters(broken, later)
+
+    assert 'Search for what you love' in merged.card_structure_titles
+    assert merged.card_structure_failures == 1
+    assert merged.incomplete is True
