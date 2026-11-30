@@ -17,12 +17,12 @@ whole run:
   a task is running. A known product detail page is a legitimate task
   destination, not a task surface: its unavoidable ``Add to cart`` / ``Buy now``
   buttons are withheld from action and the executor retreats with BACK, so they
-  do not abort the night (docs/07 §product detail). The surprise task's lost
-  recommendation feed is the same kind of legitimate drift surface, so those two
-  measured captions are withheld there while the executor re-enters the grid. A
-  purchase control on the surprise grid or the boost sheet is still a live
-  control, and any other spending or redeem control on either destination still
-  aborts.
+  do not abort the night (docs/07 §product detail). A headerless card page is
+  ambiguous between the scrolled surprise grid and the app's lost feed; the
+  surprise executor may have the guard defer those two measured captions until
+  its action history proves which surface it is. A purchase control on the
+  surprise grid or the boost sheet is still a live control, and any other
+  spending or redeem control on either destination still aborts.
 * ``balance_decreased`` — a readable coin-page balance is lower than the baseline
   recorded before the first task. Coins only go up in an authorised run, so a
   decrease proves something acted outside the policy.
@@ -71,10 +71,12 @@ __all__ = [
     'ScreenReport',
     'find_control_captions',
     'find_dangerous_controls',
+    'guard_of_capture',
     'unwrap_capture',
 ]
 
 _SAFETY_SOURCE_ATTRIBUTE = '_aliexpress_coins_safety_source'
+_SAFETY_GUARD_ATTRIBUTE = '_aliexpress_coins_safety_guard'
 
 UNEXPECTED_SCREEN_LIMIT = 3
 """How many identical unexpected frames in a row abort the run."""
@@ -213,7 +215,8 @@ class SafetyGuard:
         self._task_depth = 0
         self._task_label: str | None = None
         self._task_key: str | None = None
-        self._surprise_grid_labels: set[str] = set()
+        self._resolve_surprise_card_controls = False
+        self._pending_surprise_control: tuple[str, ScreenReport] | None = None
         self._streak_fingerprint: str | None = None
         self._streak = 0
         self._recovering = 0
@@ -237,6 +240,30 @@ class SafetyGuard:
         """Set the coin balance the run started from; ``None`` disables the check."""
         self._baseline_balance = balance
 
+    def enable_surprise_card_resolution(self) -> None:
+        """Let the surprise executor resolve safe controls on a card surface.
+
+        A headerless card page can be the scrolled surprise grid or the app's
+        lost recommendation feed. The frame alone cannot prove which; the
+        executor owns the action history that can, so it may defer the safe
+        purchase captions and then confirm a grid or discard a feed (#187).
+        """
+        self._resolve_surprise_card_controls = True
+        self._pending_surprise_control = None
+
+    def confirm_surprise_grid(self) -> None:
+        """Abort on a deferred safe control once the frame is proved to be the grid."""
+        pending = self._pending_surprise_control
+        if pending is None:
+            return
+        self._pending_surprise_control = None
+        reason, report = pending
+        self._abort(AbortCode.DANGEROUS_CONTROL, reason, report)
+
+    def discard_surprise_card_control(self) -> None:
+        """Drop a deferred safe control once the frame is proved to be the lost feed."""
+        self._pending_surprise_control = None
+
     def disarm(self) -> None:
         """Stop inspecting after an abort so cleanup cannot abort a second time.
 
@@ -248,7 +275,8 @@ class SafetyGuard:
         self._task_depth = 0
         self._task_label = None
         self._task_key = None
-        self._surprise_grid_labels.clear()
+        self._resolve_surprise_card_controls = False
+        self._pending_surprise_control = None
         self._disarmed = True
         self._recovering = 0
         self._reset_streak()
@@ -265,7 +293,8 @@ class SafetyGuard:
         self._task_depth += 1
         self._task_label = label
         self._task_key = key
-        self._surprise_grid_labels.clear()
+        self._resolve_surprise_card_controls = False
+        self._pending_surprise_control = None
         self._reset_streak()
         try:
             yield
@@ -274,7 +303,8 @@ class SafetyGuard:
             if self._task_depth == 0:
                 self._task_label = None
                 self._task_key = None
-                self._surprise_grid_labels.clear()
+                self._resolve_surprise_card_controls = False
+                self._pending_surprise_control = None
             self._reset_streak()
 
     @contextmanager
@@ -303,6 +333,7 @@ class SafetyGuard:
             return self.inspect(snapshot)
 
         setattr(capture, _SAFETY_SOURCE_ATTRIBUTE, source)
+        setattr(capture, _SAFETY_GUARD_ATTRIBUTE, self)
         return capture
 
     def inspect(self, snapshot: Snapshot) -> Snapshot:
@@ -316,19 +347,15 @@ class SafetyGuard:
         self.last_screen = report
 
         if self.task_running:
-            if self._task_key == _SURPRISE_TASK_KEY:
-                self._remember_surprise_grid(snapshot)
-            matches = _dangerous_control_matches(
-                snapshot,
-                self.catalogue,
-                task_key=self._task_key,
-                known_grid_labels=self._surprise_grid_labels,
-            )
+            matches = _dangerous_control_matches(snapshot, self.catalogue, task_key=self._task_key)
             if matches:
                 _box, span = matches[0]
                 label = ' '.join(span.split())
                 reason = f'a {label!r} control appeared while {self._task_label or "a task"} was running'
-                self._abort(AbortCode.DANGEROUS_CONTROL, reason, report)
+                if self._defer_surprise_control(snapshot, matches):
+                    self._pending_surprise_control = (reason, report)
+                else:
+                    self._abort(AbortCode.DANGEROUS_CONTROL, reason, report)
             if not self._recovering:
                 self._track_unexpected(
                     report,
@@ -347,19 +374,25 @@ class SafetyGuard:
         self._check_balance(snapshot, report)
         return snapshot
 
-    def _remember_surprise_grid(self, snapshot: Snapshot) -> None:
-        """Keep the card labels from a proven surprise grid for this task.
+    def _defer_surprise_control(self, snapshot: Snapshot, matches: tuple[tuple[TextBox, str], ...]) -> bool:
+        """Whether the surprise executor may resolve this safe card-page control.
 
-        The same headerless card shape is both the executor's lost feed and the
-        grid after its header scrolls away. The guard can tell them apart only
-        with the labels the task already read on the header grid, so it remembers
-        them rather than treating every card page as the lost feed (#187).
+        The frame alone cannot prove a headerless card page is the lost feed
+        rather than the scrolled grid. Only the executor's action history can, so
+        this defers *safe* captions on that ambiguous shape. A non-safe control
+        still aborts immediately, and without an executor-enabled resolution the
+        frame also aborts immediately (#187).
         """
-        from aliexpress_coins.tasks.surprise import find_surprise_tiles, is_surprise_grid
+        captions = (_control_caption(normalize(span)) for _box, span in matches)
+        if (
+            not self._resolve_surprise_card_controls
+            or self._task_key != _SURPRISE_TASK_KEY
+            or not all(caption in _PRODUCT_DETAIL_SAFE for caption in captions)
+        ):
+            return False
+        from aliexpress_coins.tasks.surprise import _is_lost_card_surface
 
-        if not is_surprise_grid(snapshot):
-            return
-        self._surprise_grid_labels.update(tile.normalized_label for tile in find_surprise_tiles(snapshot))
+        return _is_lost_card_surface(snapshot)
 
     def _track_unexpected(self, screen: ScreenReport, *, unexpected: bool) -> None:
         """Count consecutive sightings of the same unexpected screen."""
@@ -392,6 +425,14 @@ class SafetyGuard:
     def _reset_streak(self) -> None:
         self._streak_fingerprint = None
         self._streak = 0
+
+
+def guard_of_capture(
+    source: CaptureSource | Callable[[], Snapshot],
+) -> SafetyGuard | None:
+    """Return the safety guard wrapping ``source``, if the capture chain has one."""
+    guard = getattr(source, _SAFETY_GUARD_ATTRIBUTE, None)
+    return guard if isinstance(guard, SafetyGuard) else None
 
 
 def unwrap_capture(
@@ -429,7 +470,6 @@ def find_dangerous_controls(
     catalogue: TaskCatalogue | None = None,
     *,
     task_key: str | None = None,
-    known_grid_labels: Collection[str] = (),
 ) -> tuple[TextBox, ...]:
     """Return the OCR boxes that name a live buy/checkout/cart/redeem caption.
 
@@ -438,15 +478,13 @@ def find_dangerous_controls(
     caption, optionally followed by a bounded price/count/separator. A wrapped
     two-line caption is recovered from its row. The known surprise-item product
     detail page is exempt for its two purchase buttons because the task visits
-    that page deliberately and never taps them; the surprise task's lost card
-    feed gets the same two-caption exemption so the executor can re-enter the
-    grid. That feed exemption requires ``known_grid_labels`` from a header grid:
-    without them the same headerless shape is treated conservatively as the
-    scrolled grid, whose page-level controls stay live. Any other dangerous
-    control on either surface still aborts. With a catalogue, the labels of
-    *denied* task rows
-    are exempt (policy refuses those rows); a purchase label beside an allowed
-    row is still a live control.
+    that page deliberately and never taps them. A headerless card page is
+    ambiguous between the scrolled surprise grid and the app's lost feed; the
+    guard reports the safe captions there, and the surprise executor may have the
+    guard defer them until its action history proves which surface it is. Any
+    other dangerous control on that surface still aborts. With a catalogue, the
+    labels of *denied* task rows are exempt (policy refuses those rows); a
+    purchase label beside an allowed row is still a live control.
 
     On the surprise grid the caption can be text painted inside a merchant's
     product photograph, which is not a control the run can press (#139). Those
@@ -454,15 +492,7 @@ def find_dangerous_controls(
     resolver places them inside a card's image band; a caption in page chrome,
     a card action area, or any other task remains live.
     """
-    return tuple(
-        box
-        for box, _span in _dangerous_control_matches(
-            snapshot,
-            catalogue,
-            task_key=task_key,
-            known_grid_labels=known_grid_labels,
-        )
-    )
+    return tuple(box for box, _span in _dangerous_control_matches(snapshot, catalogue, task_key=task_key))
 
 
 def _dangerous_control_matches(
@@ -470,23 +500,16 @@ def _dangerous_control_matches(
     catalogue: TaskCatalogue | None = None,
     *,
     task_key: str | None = None,
-    known_grid_labels: Collection[str] = (),
 ) -> tuple[tuple[TextBox, str], ...]:
     """Live controls with the exact text span that produced each match."""
     product_detail = _is_product_detail(snapshot)
-    lost_card = _is_surprise_lost_card(snapshot, task_key, known_grid_labels)
     skip_ids = _refused_row_labels(snapshot, catalogue)
     skip_ids.update(_product_imagery_caption_ids(snapshot, task_key))
     found: list[tuple[TextBox, str]] = []
     for box, _caption, span in _control_captions(
         snapshot,
         skip_ids=skip_ids,
-        exempt=lambda caption: _is_exempt_caption(
-            snapshot,
-            caption,
-            product_detail=product_detail,
-            lost_card=lost_card,
-        ),
+        exempt=lambda caption: _is_exempt_caption(snapshot, caption, product_detail=product_detail),
     ):
         found.append((box, span))
     return tuple(found)
@@ -567,31 +590,6 @@ def _product_imagery_caption_ids(snapshot: Snapshot, task_key: str | None) -> se
     return {id(box) for box, _tile in find_imagery_captions(snapshot)}
 
 
-def _is_surprise_lost_card(
-    snapshot: Snapshot,
-    task_key: str | None,
-    known_grid_labels: Collection[str],
-) -> bool:
-    """Whether the surprise task is on the measured lost recommendation feed.
-
-    The feed is not a task surface, so its real purchase captions are withheld
-    and the executor re-enters the grid instead of aborting (#187). The same
-    headerless card shape can be the surprise grid after its header scrolled
-    away; a frame matching the labels already read on the header grid is that
-    grid, not a lost feed, and its page-level controls stay live. Without those
-    labels the guard cannot prove a drift, so it stays conservative and does not
-    exempt the frame. The import is lazy for the same reason as the imagery
-    pairing: the guard stays below the task layer at import time.
-    """
-    if task_key != _SURPRISE_TASK_KEY or not known_grid_labels:
-        return False
-    from aliexpress_coins.tasks.surprise import _is_lost_card_surface, _is_scrolled_grid
-
-    if not _is_lost_card_surface(snapshot):
-        return False
-    return not _is_scrolled_grid(snapshot, set(known_grid_labels))
-
-
 def _control_caption(text: str) -> str | None:
     """The action caption matched by the whole normalised line, if any.
 
@@ -609,23 +607,11 @@ def _control_caption(text: str) -> str | None:
     return None
 
 
-def _is_exempt_caption(
-    snapshot: Snapshot,
-    caption: str,
-    *,
-    product_detail: bool,
-    lost_card: bool,
-) -> bool:
-    """Apply the coin-page redeem and known safe-destination exemptions.
-
-    A product detail page and the surprise task's lost recommendation feed are
-    legitimate destinations, not task surfaces. Only the measured purchase
-    captions are withheld there; every other spending or redeem caption remains
-    fatal (#187).
-    """
+def _is_exempt_caption(snapshot: Snapshot, caption: str, *, product_detail: bool) -> bool:
+    """Apply the coin-page redeem and known product-detail exemptions."""
     if caption == _COIN_REDEEM_LABEL and _is_coin_page(snapshot):
         return True
-    return (product_detail or lost_card) and caption in _PRODUCT_DETAIL_SAFE
+    return product_detail and caption in _PRODUCT_DETAIL_SAFE
 
 
 def _median_text_height(snapshot: Snapshot) -> float | None:

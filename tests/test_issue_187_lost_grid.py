@@ -31,6 +31,7 @@ from aliexpress_coins.tasks.surprise import (
     MAX_LOST_GRID_RECOVERIES,
     SURPRISE_TITLE,
     SurpriseOutcome,
+    _confirm_surprise_grid,
     _is_lost_card_surface,
     _read_counter_after_dwell,
     _recover_lost_grid,
@@ -697,9 +698,10 @@ def test_a_buy_control_on_the_lost_feed_is_withheld_and_the_feed_is_recovered(
     from aliexpress_coins.control.popups import load_popup_corpus
 
     feed = _feed_with_buy_now()
-    known_grid = {product.casefold() for product in PRODUCTS}
     assert _is_lost_card_surface(feed) is True
-    assert find_dangerous_controls(feed, task_key='surprise_items', known_grid_labels=known_grid) == ()
+    # Without the executor's action history the frame is ambiguous, so the
+    # guard reports the control; the executor-enabled guard below defers it.
+    assert [box.text for box in find_dangerous_controls(feed, task_key='surprise_items')] == ['Buy now']
 
     guard = SafetyGuard(catalogue=catalogue)
     world = _feed_drift_world(feed)
@@ -760,23 +762,14 @@ def test_a_buy_control_on_a_headerless_scrolled_grid_still_aborts(
     catalogue: TaskCatalogue,
 ) -> None:
     scrolled = _snapshot(
-        _box('Product A', 90, 600, 490, 655),
-        _box('Product B', 690, 600, 1090, 655),
+        _box('Product G', 90, 600, 490, 655),
+        _box('Product H', 690, 600, 1090, 655),
         _box('C$12.99', 90, 700, 300, 750),
         _box('C$13.99', 690, 700, 900, 750),
         _box('Buy now', 400, 1800, 700, 1860),
     )
-    known_grid = {product.casefold() for product in PRODUCTS}
 
     assert [box.text for box in find_dangerous_controls(scrolled, task_key='surprise_items')] == ['Buy now']
-    assert [
-        box.text
-        for box in find_dangerous_controls(
-            scrolled,
-            task_key='surprise_items',
-            known_grid_labels=known_grid,
-        )
-    ] == ['Buy now']
 
     guard = SafetyGuard(catalogue=catalogue)
     with guard.task(SURPRISE_TITLE, key='surprise_items'):
@@ -785,3 +778,23 @@ def test_a_buy_control_on_a_headerless_scrolled_grid_still_aborts(
             guard.inspect(scrolled)
 
     assert raised.value.code is AbortCode.DANGEROUS_CONTROL
+
+    deferred = SafetyGuard(catalogue=catalogue)
+    with deferred.task(SURPRISE_TITLE, key='surprise_items'):
+        deferred.enable_surprise_card_resolution()
+        deferred.inspect(scrolled)
+        with pytest.raises(RunAborted) as confirmed:
+            deferred.confirm_surprise_grid()
+
+    assert confirmed.value.code is AbortCode.DANGEROUS_CONTROL
+
+
+def test_confirming_a_grid_without_a_deferred_control_is_a_noop() -> None:
+    guard = SafetyGuard()
+    world = _World({'boost': (_boost_frame(),)}, {})
+    wrapped = guard.wrap(world.capture)
+    with guard.task(SURPRISE_TITLE, key='surprise_items'):
+        guard.enable_surprise_card_resolution()
+        _confirm_surprise_grid(wrapped)
+
+    assert guard.failure is None

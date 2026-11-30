@@ -62,7 +62,7 @@ from aliexpress_coins.perception.state import CaptureSource, ScreenState, classi
 from aliexpress_coins.perception.templates import TemplateStore
 from aliexpress_coins.perception.waits import wait_for_text_gone, wait_until_stable
 from aliexpress_coins.runner.errors import RunInterrupted
-from aliexpress_coins.runner.safety import RunAborted, find_control_captions
+from aliexpress_coins.runner.safety import RunAborted, find_control_captions, guard_of_capture
 from aliexpress_coins.runner.state import DailyStateStore
 from aliexpress_coins.tasks.browse import (
     ReturnResult,
@@ -953,6 +953,9 @@ def run_surprise_task(
     perception failure.
     """
     log = logger if logger is not None else logging.getLogger(LOGGER_NAME)
+    guard = guard_of_capture(capture)
+    if guard is not None:
+        guard.enable_surprise_card_resolution()
     spec = _allowed_spec(entry)
     limit = spec.max_per_run
     done_before = state.count(spec.key)
@@ -1721,6 +1724,7 @@ def _run_round(
                         sleep=sleep,
                     )
                     grid_labels.update(_grid_labels(current))
+                    _confirm_surprise_grid(capture)
                     if before_scroll and _grid_signature(current) == before_scroll:
                         scroll_stable = True
                     continue
@@ -2036,6 +2040,7 @@ def _run_round(
                         sleep=sleep,
                     )
                     grid_labels.update(_grid_labels(current))
+                    _confirm_surprise_grid(capture)
                     if before_scroll and _grid_signature(current) == before_scroll:
                         scroll_stable = True
                     inert = 0
@@ -2061,6 +2066,13 @@ def _run_round(
         current,
         stop,
     )
+
+
+def _confirm_surprise_grid(capture: CaptureSource) -> None:
+    """Tell the guard a deferred card-surface control was on the surprise grid."""
+    guard = guard_of_capture(capture)
+    if guard is not None:
+        guard.confirm_surprise_grid()
 
 
 def _recover_lost_grid(
@@ -2103,6 +2115,9 @@ def _recover_lost_grid(
     """
     if lost_surfaces >= MAX_LOST_GRID_RECOVERIES:
         return None, None, bound_message, False
+    guard = guard_of_capture(capture)
+    if guard is not None:
+        guard.discard_surprise_card_control()
     route_fired = navigate is not None
     recovered, stop = _reenter_grid(
         controller,
@@ -2457,6 +2472,8 @@ def _restore_grid_top(
     scrolled grid and does not burn safety sightings on it.
     """
     if scroll is not None or is_surprise_grid(snapshot):
+        if is_surprise_grid(snapshot):
+            _confirm_surprise_grid(capture)
         return snapshot, None
     current = snapshot
     for _ in range(MAX_SCROLLS):
@@ -2473,6 +2490,7 @@ def _restore_grid_top(
             return current, None
         current = _capture(capture)
         if is_surprise_grid(current):
+            _confirm_surprise_grid(capture)
             return current, record
     return current, None
 
