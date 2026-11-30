@@ -2103,6 +2103,7 @@ def _recover_lost_grid(
     """
     if lost_surfaces >= MAX_LOST_GRID_RECOVERIES:
         return None, None, bound_message, False
+    route_fired = navigate is not None
     recovered, stop = _reenter_grid(
         controller,
         capture,
@@ -2129,10 +2130,10 @@ def _recover_lost_grid(
         detail=reentry_detail,
     )
     if stop is not None:
-        return None, stop, stop_message, True
+        return None, stop, stop_message, route_fired
     if recovered is None:
-        return None, None, unreachable_message, True
-    return recovered, None, None, True
+        return None, None, unreachable_message, route_fired
+    return recovered, None, None, route_fired
 
 
 def _reenter_grid(
