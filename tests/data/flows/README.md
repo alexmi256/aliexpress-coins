@@ -195,6 +195,14 @@ an old-layout day whose rows are all claimed. It exists to pin the accepted #183
 a page structurally resembles the new summary: it is not redispatched, and it is reported incomplete
 rather than called a finished day. No account data was added; the source frame's masking is retained.
 
+`surprise_items_issue_187_product_feed.json` is sanitized evidence from the
+2026-11-30 failure run `20261130T132932Z`. No frame-014 image is committed; the
+JSON preserves the recorded shape the executor must now recover from: a
+two-column recommendation feed with product titles and prices, but no surprise
+header and no `N/3` counter. It carries no account data. The image-less fixture
+is the regression input for treating that surface as a lost grid rather than
+tapping its recommendations.
+
 Three states in `specs/flows.yaml` have **no frame** and say so in the file, rather than being
 backed by a screenshot that does not exist: `coins_quiz/result`, `coins_quiz/redeem_interstitial`
 and `notifications/after_denial`. All three need a day when the quiz and the notification row are

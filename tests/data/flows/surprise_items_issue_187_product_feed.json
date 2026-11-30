@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "issue": 187,
+  "run_id": "20261130T132932Z",
+  "source": "reconstructed OCR boxes for frame-014.jpg from the issue's recorded evidence; the image itself is not committed",
+  "failure": {
+    "code": "dangerous_control",
+    "detail": "a 'Buy now' control appeared while Browse surprise items was running",
+    "screen": "page/product_detail: 'C$11.35', 'Buy now', 'Add to cart', 'One-time offer, act fast'"
+  },
+  "observed": {
+    "frame": "frame-014",
+    "surface": "the app's general product feed",
+    "header": null,
+    "counter": null,
+    "note": "two-column recommendations with titles and prices, no surprise header and no N/3 counter"
+  },
+  "frame": {
+    "width": 1200,
+    "height": 2000,
+    "boxes": [
+      {
+        "text": "For you",
+        "box": [60.0, 190.0, 330.0, 245.0],
+        "score": 0.999
+      },
+      {
+        "text": "Wireless Earbuds Pro",
+        "box": [90.0, 600.0, 490.0, 655.0],
+        "score": 0.996
+      },
+      {
+        "text": "Smart Watch Band",
+        "box": [690.0, 600.0, 1090.0, 655.0],
+        "score": 0.996
+      },
+      {
+        "text": "C$11.35",
+        "box": [90.0, 700.0, 300.0, 750.0],
+        "score": 0.999
+      },
+      {
+        "text": "C$19.99",
+        "box": [690.0, 700.0, 900.0, 750.0],
+        "score": 0.999
+      },
+      {
+        "text": "Free shipping",
+        "box": [90.0, 760.0, 330.0, 805.0],
+        "score": 0.995
+      },
+      {
+        "text": "1,204 sold",
+        "box": [690.0, 760.0, 940.0, 805.0],
+        "score": 0.994
+      },
+      {
+        "text": "Phone Stand Holder",
+        "box": [90.0, 1000.0, 490.0, 1055.0],
+        "score": 0.996
+      },
+      {
+        "text": "USB Charging Cable",
+        "box": [690.0, 1000.0, 1090.0, 1055.0],
+        "score": 0.996
+      },
+      {
+        "text": "C$8.49",
+        "box": [90.0, 1100.0, 300.0, 1150.0],
+        "score": 0.999
+      },
+      {
+        "text": "C$6.99",
+        "box": [690.0, 1100.0, 900.0, 1150.0],
+        "score": 0.999
+      }
+    ]
+  }
+}

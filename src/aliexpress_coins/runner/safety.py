@@ -14,10 +14,12 @@ whole run:
   fails, the run aborts with the original screen (#83).
 * ``dangerous_control`` — a short buy / checkout / cart / redeem action label
   (a button caption, not the same vocabulary inside a sentence) is visible while
-  a task is running. The one exception is the measured surprise-item product
-  detail page, whose unavoidable ``Add to cart`` / ``Buy now`` buttons are
-  documented as never tapped (docs/07 §product detail); the guard still aborts on
-  any other spending or redeem control there.
+  a task is running. A known product detail page is a legitimate task
+  destination, not a task surface: its unavoidable ``Add to cart`` / ``Buy now``
+  buttons are withheld from action and the executor retreats with BACK, so they
+  do not abort the night (docs/07 §product detail). A purchase control on the
+  surprise grid or the boost sheet is still a live control, and any other
+  spending or redeem control on a product page still aborts.
 * ``balance_decreased`` — a readable coin-page balance is lower than the baseline
   recorded before the first task. Coins only go up in an authorised run, so a
   decrease proves something acted outside the policy.
@@ -52,6 +54,9 @@ from aliexpress_coins.tasks.surface import (
     contains_text,
     is_boost_page,
     is_logged_out,
+    is_product_detail,
+    is_surprise_grid,
+    is_task_surface,
 )
 
 __all__ = [
@@ -111,7 +116,6 @@ scale comes from the frame's own text, never a stored pixel size.
 _CONTROL_SUFFIX = re.compile(r'(?:[·•|:~-]\s*)?(?:\(\s*\d+\s*\)?|(?:c\$|us\s*\$|\$|cs)\s*\d[\d.,]*)')
 """A bounded price/count/separator remainder after a button caption."""
 
-_PRODUCT_DETAIL = re.compile(r'\bitem\s+\d+\s*/\s*\d+(?!\d)')
 _PRODUCT_DETAIL_SAFE = frozenset({'add to cart', 'buy', 'buy now'})
 _COIN_REDEEM_LABEL = 'redeem'
 
@@ -675,8 +679,20 @@ def _refused_row_labels(snapshot: Snapshot, catalogue: TaskCatalogue | None) -> 
 
 
 def _is_product_detail(snapshot: Snapshot) -> bool:
-    return any(
-        box.score >= DEFAULT_MIN_OCR_SCORE and _PRODUCT_DETAIL.search(normalize(box.text)) for box in snapshot.boxes
+    """Whether the frame is a known product page, not a task list or grid.
+
+    The shared matcher accepts either the ``Item N/n`` counter or the pair of
+    purchase captions. The 2026-11-30 failure frame carried both captions in its
+    sticky action bar but no item counter, so the old counter-only test let the
+    guard abort on a legitimate destination (issue #187). A task surface keeps
+    precedence: a sheet or grid that happens to carry both captions is still a
+    task surface and its live control still aborts.
+    """
+    return (
+        is_product_detail(snapshot)
+        and not is_task_surface(snapshot)
+        and not is_surprise_grid(snapshot)
+        and not is_boost_page(snapshot)
     )
 
 

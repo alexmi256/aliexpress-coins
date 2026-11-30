@@ -124,7 +124,10 @@ flows:
           key: KEYCODE_BACK
         note: >-
           BACK is the only action. The page reports `Item 1/n` and a product
-          title; it is not the surprise grid.
+          title; it is not the surprise grid. A detail page whose item counter
+          is absent is still the same legitimate destination when both purchase
+          captions are present: the controls are withheld and BACK is issued,
+          not a run-level `dangerous_control` abort (#187).
         fixture: tests/data/flows/surprise_items_item_detail.png
 
       - key: mission_overlay

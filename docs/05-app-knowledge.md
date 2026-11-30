@@ -391,7 +391,13 @@ Its night was still `incomplete_roster` only because `daily_checkin`, `learn_to_
   screenshots, so OCR can read a small `Add To Cart` inside a merchant's image (measured frame on
   2026-11-25). That caption is not page chrome or a card action: the guard pairs it with the card's
   image band, the executor skips that card and records `tile_skipped_dangerous`, and a caption
-  outside every card's photo still aborts as `dangerous_control` (#139). At `3/3`, `Mission
+  outside every card's photo still aborts as `dangerous_control` (#139). A product detail page is a
+  legitimate destination, not a task surface: its real sticky-bar `Add to cart` / `Buy now` controls
+  are withheld and the executor leaves with BACK instead of aborting the night. A tile that follows
+  the app's own navigation into the general recommendation feed (card titles and prices, but no
+  surprise header or counter) is a lost surface; the executor re-enters through the measured
+  shortcut/boost route, bounded, before tapping another tile. The report names product-page retreats
+  separately from a `dangerous_control` abort (#187). At `3/3`, `Mission
   Completed` stays >10 s until tapped; `Next round` appears on non-final rounds at ~(597, 1240) ⬜.
   Final round paid +1
   (43 → 44) and removed the row (intermediate-round payout ⬜). The header and `N/3` pill can paint
