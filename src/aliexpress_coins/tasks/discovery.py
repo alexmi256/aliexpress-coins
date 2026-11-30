@@ -431,6 +431,11 @@ class RosterSplitFailure:
     ``recovered`` means the title had its own OCR box and the row was split back
     apart. An unrecovered failure leaves the action unassigned: dispatching the
     container row with another task's button is never a safe fallback.
+
+    ``attributed_to`` names the row that actually carried the shared action when
+    that row's title differs from ``container_title``. It is evidence, not an
+    ownership claim: the action is withheld from dispatch and still counts as
+    unassigned (#185).
     """
 
     title: str
@@ -438,6 +443,7 @@ class RosterSplitFailure:
     row: str
     recovered: bool
     detail: str
+    attributed_to: str | None = None
 
     def as_dict(self) -> dict[str, object]:
         """Render the failure for ``run.json`` and the roster log."""
@@ -447,7 +453,60 @@ class RosterSplitFailure:
             'row': self.row,
             'recovered': self.recovered,
             'detail': self.detail,
+            'attributed_to': self.attributed_to,
         }
+
+
+def _attribute_split_actions(
+    entries: Sequence[RosterEntry],
+    failures: Sequence[RosterSplitFailure],
+) -> tuple[RosterSplitFailure, ...]:
+    """Name the row that absorbed an unrecovered split's action, if any.
+
+    ``enumerate_roster`` records the attribution for the frame it read. A merge
+    can add the action back from another sample under the container title, so
+    the final roster repeats the check against its own rows. This is evidence
+    only: :func:`_withhold_split_actions` takes the control away from that row.
+    """
+    by_title = {normalize(entry.title): entry for entry in entries}
+    enriched: list[RosterSplitFailure] = []
+    for failure in failures:
+        if failure.recovered or failure.attributed_to is not None or failure.container_title is None:
+            enriched.append(failure)
+            continue
+        container = by_title.get(normalize(failure.container_title))
+        if container is not None and container.action is not None:
+            enriched.append(replace(failure, attributed_to=container.title))
+        else:
+            enriched.append(failure)
+    return tuple(enriched)
+
+
+def _withhold_split_actions(
+    entries: Sequence[RosterEntry],
+    failures: Sequence[RosterSplitFailure],
+) -> tuple[RosterEntry, ...]:
+    """Remove an action from a row that cannot prove it owns it.
+
+    An unrecovered split leaves its title and the row it was rendered in
+    ambiguous. A later merge can restore an action to that container row, which
+    would make the very control the failure warned about dispatchable. The
+    action is withheld from both names until a read assigns it to the orphan
+    title itself (#185).
+    """
+    ambiguous = {
+        normalize(title)
+        for failure in failures
+        if not failure.recovered
+        for title in (failure.attributed_to, failure.container_title)
+        if title is not None
+    }
+    if not ambiguous:
+        return tuple(entries)
+    return tuple(
+        replace(entry, action=None) if entry.action is not None and normalize(entry.title) in ambiguous else entry
+        for entry in entries
+    )
 
 
 def _aligned_card_keys(
@@ -521,6 +580,7 @@ class Roster:
     variants_seen: tuple[Surface, ...] = ()
     visible_action_count: int = 0
     unassigned_action_count: int = 0
+    """Visible actions no entry owns, including unrecovered split-failure orphans (#185)."""
     split_failures: tuple[RosterSplitFailure, ...] = ()
     scroll_count: int = 0
     scroll_attempts: int = 0
@@ -618,6 +678,16 @@ class Roster:
         object.__setattr__(self, 'card_structure_failures', failures)
         object.__setattr__(self, 'card_structure_titles', titles)
         object.__setattr__(self, 'card_structure_keys', keys)
+        split_failures = _attribute_split_actions(self.entries, self.split_failures)
+        entries = _withhold_split_actions(self.entries, split_failures)
+        object.__setattr__(self, 'entries', entries)
+        object.__setattr__(self, 'split_failures', split_failures)
+        orphaned = sum(1 for failure in split_failures if not failure.recovered)
+        if orphaned > self.unassigned_action_count:
+            # An unrecovered split owns an action no row can be shown to own.
+            # A merged frame can otherwise restore the action elsewhere and
+            # recompute this count to zero, contradicting the failure beside it.
+            object.__setattr__(self, 'unassigned_action_count', orphaned)
         _assert_roster_consistent(self)
 
     @property
@@ -766,6 +836,12 @@ class Roster:
         unrecovered = sum(not failure.recovered for failure in self.split_failures)
         if unrecovered:
             problems.append(f'{unrecovered} known task title(s) could not be split from another row')
+        for failure in self.split_failures:
+            if failure.attributed_to is not None:
+                problems.append(
+                    f"{failure.title!r}'s shared action was found on the "
+                    f'{failure.attributed_to!r} row and withheld from dispatch'
+                )
         if self.scroll_limit_reached:
             problems.append(
                 f'the boost list was still changing after {self.scroll_count} revealing scroll(s); '
@@ -886,6 +962,14 @@ def _assert_roster_consistent(roster: Roster) -> None:
     assert roster.card_structure_failures >= len(roster.card_structure_titles), (
         f'{roster.card_structure_failures} failure(s) do not cover {len(roster.card_structure_titles)} named title(s)'
     )
+    if any(not failure.recovered for failure in roster.split_failures):
+        # A split failure whose action could not be assigned to its own card is
+        # exactly the action the sanity count exists to report. The two fields
+        # contradicting each other hid a swallowed GO in the 2026-11-29 run.
+        assert roster.unassigned_action_count > 0, (
+            'an unrecovered split failure left an action unassigned, '
+            f'but unassigned_action_count is {roster.unassigned_action_count}'
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -2093,7 +2177,8 @@ def enumerate_roster(
     visible_action_count = count_action_boxes(snapshot.boxes, snapshot.geometry, action_labels=action_labels)
     expanded: list[Row] = []
     split_failures = _cluster_split_failures(snapshot, action_labels)
-    reported = {(failure.title, failure.container_title) for failure in split_failures}
+    failure_index = {(failure.title, failure.container_title): index for index, failure in enumerate(split_failures)}
+    orphan_actions: dict[int, tuple[str, str | None]] = {}
     for row in rows:
         action = find_action_in_row(row, action_labels)
         if action is None:
@@ -2101,9 +2186,23 @@ def enumerate_roster(
             continue
         parts, failure = _split_known_title_row(row, action, action_labels)
         expanded.extend(parts)
-        if failure is not None and (failure.title, failure.container_title) not in reported:
-            reported.add((failure.title, failure.container_title))
-            split_failures.append(failure)
+        if failure is not None:
+            key = (failure.title, failure.container_title)
+            existing = failure_index.get(key)
+            if existing is None:
+                failure_index[key] = len(split_failures)
+                split_failures.append(failure)
+            else:
+                # An unrecovered reading outranks a recovered one: the
+                # action-aware split is the stronger evidence when the raw
+                # cluster thought a shared OCR box had been repaired.
+                split_failures[existing] = min(
+                    split_failures[existing],
+                    failure,
+                    key=lambda item: item.recovered,
+                )
+            if not failure.recovered:
+                orphan_actions[id(action)] = key
 
     tolerance = row_tolerance(snapshot.boxes, snapshot.geometry)
     expanded = merge_orphan_known_titles(
@@ -2119,6 +2218,7 @@ def enumerate_roster(
     entries: list[RosterEntry] = []
     seen: set[str] = set()
     assigned_actions: set[TextBox] = set()
+    attributed: dict[tuple[str, str | None], str] = {}
     unreadable = 0
     card_failure_titles: list[str] = []
     card_failure_keys: list[str | None] = []
@@ -2131,7 +2231,6 @@ def enumerate_roster(
         if streak_entry.action is not None and _is_action_text(streak_entry.action.text, action_labels):
             assigned_actions.add(streak_entry.action)
 
-    unrecovered = {failure.row for failure in split_failures if not failure.recovered}
     for index, row in enumerate(expanded):
         if index in streak_rows or _row_has_text(row, STREAK_MARKER):
             continue
@@ -2186,21 +2285,48 @@ def enumerate_roster(
             continue
         seen.add(identity)
 
+        # The split failure is keyed by the action's identity, not by row
+        # text: merge_orphan_known_titles may have rejoined the title line
+        # after the failure was found, which is exactly how the 2026-11-29
+        # Prize Land action was assigned to the row while its failure still
+        # said "unassigned" (#185).
+        orphan = orphan_actions.get(id(action))
+        entry_action = None if orphan is not None else action
         policy_context = _policy_context(snapshot, row, candidates, action=action)
         decision = catalogue.decide(title, subtitle=subtitle, context=policy_context)
         entries.append(
             RosterEntry(
                 title=title,
                 subtitle=subtitle,
-                action=None if row.text in unrecovered else action,
+                action=entry_action,
                 progress=find_progress_badge(row),
                 decision=decision,
                 row=row,
                 policy_context=policy_context,
             ),
         )
-        if row.text not in unrecovered:
-            assigned_actions.add(action)
+        if entry_action is not None:
+            assigned_actions.add(entry_action)
+        elif orphan is not None and orphan[1] is not None and normalize(title) != normalize(orphan[1]):
+            # The shared action landed on a row whose title differs from the
+            # copy the failure was found in. Keep that evidence visible even
+            # though the action is withheld.
+            attributed[orphan] = title
+
+    if attributed:
+        split_failures = [
+            replace(
+                failure,
+                attributed_to=attributed[(failure.title, failure.container_title)],
+                detail=(
+                    f'{failure.detail}; the shared action was found on '
+                    f'{attributed[(failure.title, failure.container_title)]!r} and withheld from dispatch'
+                ),
+            )
+            if (failure.title, failure.container_title) in attributed
+            else failure
+            for failure in split_failures
+        ]
 
     return Roster(
         entries=tuple(entries),
@@ -2208,7 +2334,7 @@ def enumerate_roster(
         catalogue_version=catalogue.version,
         default_deny_reason=catalogue.default_deny_reason,
         visible_action_count=visible_action_count,
-        unassigned_action_count=max(0, visible_action_count - len(assigned_actions)),
+        unassigned_action_count=max(len(orphan_actions), visible_action_count - len(assigned_actions)),
         split_failures=tuple(split_failures),
         unreadable_count=unreadable,
         card_structure_failures=len(card_failure_titles),
@@ -2590,6 +2716,8 @@ def _merge_frame_rosters(rosters: Sequence[Roster]) -> Roster:
         route=first.route,
         catalogue_version=first.catalogue_version,
         default_deny_reason=first.default_deny_reason,
+        visible_action_count=max((roster.visible_action_count for roster in rosters), default=0),
+        unassigned_action_count=max((roster.unassigned_action_count for roster in rosters), default=0),
         split_failures=tuple(failures.values()),
         card_structure_failures=card_failures,
         card_structure_titles=card_titles,
