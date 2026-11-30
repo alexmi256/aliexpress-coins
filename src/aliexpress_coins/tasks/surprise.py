@@ -1878,7 +1878,6 @@ def _run_round(
                         'no completion was recorded'
                     ),
                     reentry_detail='BACK left the grid; the shortcut/boost route re-entered it',
-                    pending_is_feed=False,
                 )
                 if lost_card and route_fired:
                     lost_surfaces += 1
@@ -1950,6 +1949,7 @@ def _run_round(
                         'no completion was recorded'
                     ),
                     reentry_detail='the tap left the surprise grid; the measured route re-entered it',
+                    feed_proven=True,
                 )
                 if route_fired:
                     lost_surfaces += 1
@@ -2105,7 +2105,7 @@ def _recover_lost_grid(
     stop_message: str,
     unreachable_message: str,
     reentry_detail: str,
-    pending_is_feed: bool = True,
+    feed_proven: bool = False,
 ) -> tuple[Snapshot | None, str | None, str | None, bool]:
     """Spend one bounded measured-route re-entry after the grid is lost.
 
@@ -2113,15 +2113,17 @@ def _recover_lost_grid(
     interstitial keeps its own stop so the run can finish on the coins page,
     while a spent bound or failed route returns the report-safe sentence that
     ended the round. ``route_fired`` tells the caller whether an attempt really
-    happened, so a refused recovery is not counted as one. ``pending_is_feed``
-    is false for a headerless return after BACK, where a deferred control must
-    be proved a grid rather than silently treated as feed drift (#187).
+    happened, so a refused recovery is not counted as one. ``feed_proven`` is
+    true only where the executor itself proved the lost feed, such as a tile tap
+    that opened no product page. A headerless page after BACK or during the
+    counter dwell is ambiguous, so it confirms a deferred control as a grid
+    rather than silently treating it as feed drift (#187).
     """
     if lost_surfaces >= MAX_LOST_GRID_RECOVERIES:
         return None, None, bound_message, False
     guard = guard_of_capture(capture)
     if guard is not None:
-        if pending_is_feed:
+        if feed_proven:
             guard.discard_surprise_card_control()
         else:
             guard.confirm_surprise_grid()

@@ -882,3 +882,81 @@ def test_the_task_budget_wrapper_keeps_the_safety_guard_reachable() -> None:
         assert guard_of_capture(context.capture) is guard
 
     assert context.capture is not guard  # the seam is still the budget wrapper
+
+
+def _counter_dwell_scrolled_world() -> _World:
+    pending: dict[str, str] = {}
+
+    def on_tap(screen: str, label: str | None, _count: int) -> str | None:
+        if screen == 'grid0' and label == 'Product A':
+            pending['return'] = 'grid1'
+            return 'detail'
+        return None
+
+    def on_key(screen: str, key: str, _count: int) -> str | None:
+        if screen == 'detail' and key == 'KEYCODE_BACK':
+            return pending.pop('return')
+        return None
+
+    return _World(
+        series={
+            'boost': (_boost_frame(progress='1/2'),),
+            'grid0': (_grid_frame(0),),
+            'grid1': (_grid_frame(1), _scrolled_grid_with_buy_now()),
+            'detail': (_detail_frame(),),
+            'coins': (_coins_frame(),),
+        },
+        transitions={('boost', 'GO'): 'grid0'},
+        on_tap=on_tap,
+        on_key=on_key,
+    )
+
+
+def test_a_scrolled_grid_painting_during_the_counter_dwell_aborts_with_buy_now(
+    catalogue: TaskCatalogue,
+    tmp_path: Path,
+) -> None:
+    from aliexpress_coins.control.popups import load_popup_corpus
+
+    guard = SafetyGuard(catalogue=catalogue)
+    world = _counter_dwell_scrolled_world()
+    with guard.task(SURPRISE_TITLE, key='surprise_items'), pytest.raises(RunAborted) as raised:
+        _run(
+            world,
+            catalogue,
+            load_popup_corpus(Path('specs/popups.yaml')),
+            _state(tmp_path),
+            max_rounds=1,
+            arrival_timeout=0.2,
+            exit_timeout=0.2,
+            counter_timeout=5.0,
+            capture=guard.wrap(world.capture),
+        )
+
+    assert raised.value.code is AbortCode.DANGEROUS_CONTROL
+    assert 'Buy now' in raised.value.reason
+
+
+def test_an_ambiguous_feed_with_a_purchase_control_after_back_stops_safely(
+    catalogue: TaskCatalogue,
+    tmp_path: Path,
+) -> None:
+    from aliexpress_coins.control.popups import load_popup_corpus
+
+    guard = SafetyGuard(catalogue=catalogue)
+    world = _feed_drift_world(_feed_with_buy_now())
+    with guard.task(SURPRISE_TITLE, key='surprise_items'), pytest.raises(RunAborted) as raised:
+        _run(
+            world,
+            catalogue,
+            load_popup_corpus(Path('specs/popups.yaml')),
+            _state(tmp_path),
+            max_rounds=1,
+            arrival_timeout=0.2,
+            exit_timeout=0.2,
+            counter_timeout=0.1,
+            capture=guard.wrap(world.capture),
+        )
+
+    assert raised.value.code is AbortCode.DANGEROUS_CONTROL
+    assert 'Buy now' in raised.value.reason
