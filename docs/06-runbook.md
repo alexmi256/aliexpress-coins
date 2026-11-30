@@ -333,8 +333,12 @@ Read it like this:
   visible instead of silently dispatched. The control stays withheld for that catalogue family even
   when a later sample uses another allowed label for the same row. A later rotation sample that does
   not repeat the failure does not clear it: the failure and its orphan count survive the merged
-  roster, so the control stays withheld. A recovered split is still reported; an incomplete read
-  keeps the night open instead of letting a swallowed row prove the day is done.
+  roster, so the control stays withheld. An attribution to a refused, denied, blacklisted, excluded
+  or already-claimed row is `settled` and the warning says so; it is evidence and does not keep the
+  night open. An attribution to a row that could still dispatch is `blocking` and does keep it open;
+  `roster.blocking_unassigned_action_count` is the count that blocks. A recovered split is still
+  reported; a blocking incomplete read keeps the night open instead of letting a swallowed row prove
+  the day is done.
 - **`taps_issued: 0`** is the proof that the dry run did not touch the app.
 
 A dry run exits `0` only when it positively read a complete roster. Any unreadable surface — still
@@ -522,9 +526,10 @@ absence is expected; the report names it as already claimed rather than unseen. 
 that completed a round today but is absent from a complete, bottomed-out enumeration is also settled:
 the report names it as `no_more_rounds_families` (no more rounds offered today) rather than unseen,
 because the day's limit is what the sheet actually offered. A partial read — lost scroll, unreadable
-card, cap reached — proves nothing and keeps that family unread. A family the sheet still offered with
-a live `GO` that the walk did not claim is `offered_unclaimed_families`, a real failure distinct from
-both. The other carve-out is dormancy (#161): after `AECOINS_FAMILY_DORMANCY_DAYS` (default 7,
+card, cap reached — proves nothing and keeps that family unread. A split failure attributed to a
+family the day state has already settled is a withheld action on that row, not an incomplete read, so
+it cannot keep a fully-claimed night open (#191). A family the sheet still offered with a live `GO`
+that the walk did not claim is `offered_unclaimed_families`, a real failure distinct from both. The other carve-out is dormancy (#161): after `AECOINS_FAMILY_DORMANCY_DAYS` (default 7,
 startup floor 3) consecutive
 complete days with no sighting, the family is named as `not_offered` with its streak and sample
 count, and stops blocking completion. The daily read still catches a return, and a dormant family

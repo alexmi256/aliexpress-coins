@@ -4131,6 +4131,7 @@ def _record_roster_diagnostics(roster: Roster, logger: logging.Logger) -> None:
             roster_count=roster.count,
             visible_action_count=roster.visible_action_count,
             unassigned_action_count=roster.unassigned_action_count,
+            blocking_unassigned_action_count=roster.blocking_unassigned_action_count,
             unreadable_count=roster.unreadable_count,
             surface_unconfirmed=roster.scroll_surface_unconfirmed,
             split_failures=[failure.as_dict() for failure in roster.split_failures],
@@ -4283,15 +4284,24 @@ def _roster_incomplete_without_rotation(roster: dict[str, Any] | None) -> bool:
     if not roster:
         return False
     split_failures = cast(list[dict[str, Any]], roster.get('split_failures') or [])
+    blocking_unassigned = roster.get('blocking_unassigned_action_count')
+    if blocking_unassigned is None:
+        # Older payloads predate the split-out count; subtract the settled
+        # split orphans so an attributed withhold on a settled row is not
+        # mistaken for an action that was never enumerated (#191).
+        settled_orphans = sum(
+            1 for failure in split_failures if not failure.get('recovered', False) and failure.get('settled', False)
+        )
+        blocking_unassigned = max(0, (roster.get('unassigned_action_count') or 0) - settled_orphans)
     return bool(
         roster.get('surface_variant') in {'non_app', 'rows_absent'}
         or roster.get('unreadable_count')
         or roster.get('card_structure_failures')
-        or roster.get('unassigned_action_count')
+        or blocking_unassigned
         or roster.get('scroll_limit_reached')
         or roster.get('scroll_surface_lost')
         or roster.get('scroll_surface_unconfirmed')
-        or any(not failure.get('recovered', False) for failure in split_failures)
+        or any(not failure.get('recovered', False) and not failure.get('settled', False) for failure in split_failures)
     )
 
 
