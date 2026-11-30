@@ -84,12 +84,14 @@ from aliexpress_coins.runner.report import (
     prune_runs,
 )
 from aliexpress_coins.runner.safety import (
+    _SAFETY_GUARD_ATTRIBUTE,
     UNEXPECTED_SCREEN_LIMIT,
     AbortCode,
     RunAborted,
     SafetyGuard,
     ScreenReport,
     _screen_report,
+    guard_of_capture,
     unwrap_capture,
 )
 from aliexpress_coins.runner.state import (
@@ -2683,6 +2685,9 @@ def _task_budget(context: RunContext, deadline: float) -> Iterator[None]:
         check()
         return frame
 
+    guard = guard_of_capture(capture)
+    if guard is not None:
+        setattr(guarded_capture, _SAFETY_GUARD_ATTRIBUTE, guard)
     context.clock = check
     context.sleep = guarded_sleep
     context.capture = guarded_capture

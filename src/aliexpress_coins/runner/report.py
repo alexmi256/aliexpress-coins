@@ -335,6 +335,40 @@ class RunReport:
         code = self.failure.get('code')
         return str(code) if code is not None else None
 
+    @property
+    def product_page_retreats(self) -> int:
+        """How many product pages the executors left after withholding controls.
+
+        A dispatched task's result is the engine's normalised envelope, whose
+        executor payload is nested under ``payload``. The report also accepts a
+        bare executor payload so a synthetic/summary row cannot hide a retreat
+        (#187).
+        """
+        total = 0
+        for task in self.tasks:
+            result = task.result if isinstance(task.result, dict) else {}
+            payload = result.get('payload')
+            source = payload if isinstance(payload, dict) else result
+            value = source.get('product_page_retreats')
+            if isinstance(value, int):
+                total += value
+        return total
+
+    @property
+    def dangerous_control_aborts(self) -> int:
+        """How many run-level aborts the dangerous-control guard caused."""
+        if self.abort is None:
+            return 0
+        return 1 if self.abort.get('code') == 'dangerous_control' else 0
+
+    @property
+    def safety(self) -> dict[str, int]:
+        """The two distinct safety outcomes the report must not conflate (#187)."""
+        return {
+            'product_page_retreats': self.product_page_retreats,
+            'dangerous_control_aborts': self.dangerous_control_aborts,
+        }
+
     def begin_task(self, *, title: str, key: str, category: str) -> int:
         """Record a dispatched row before its executor has an outcome.
 
@@ -540,6 +574,7 @@ class RunReport:
             'recoveries': [recovery.as_dict() for recovery in self.recoveries],
             'returned_to_coins_page': self.returned_to_coins_page,
             'return_error': self.return_error,
+            'safety': self.safety,
             'failure': self.failure,
             'error': self.error,
             'tasks': [task.as_dict() for task in self.tasks],
@@ -586,6 +621,7 @@ class RunReport:
             f'- **Popups closed:** {_popup_summary(self.popups_closed)}',
             f'- **Back on coins page:** {_returned(self.returned_to_coins_page, self.return_error)}',
             f'- **Recovery:** {_recovery_summary(self.recoveries)}',
+            f'- **Safety:** {_safety_summary(self.safety)}',
         ]
         if self.balance_note:
             lines.append(f'- **Balance note:** {self.balance_note}')
@@ -838,6 +874,15 @@ def _recovery_summary(recoveries: list[RecoveryRecord]) -> str:
         retry_text = 'no retry' if retry is None else f'retry {retry.get("outcome", "?")}'
         parts.append(f'{who}: {recovery.trigger} -> {recovery.outcome} ({retry_text})')
     return '; '.join(parts)
+
+
+def _safety_summary(safety: dict[str, int]) -> str:
+    """Distinguish a product-page retreat from a dangerous-control abort (#187)."""
+    retreats = safety.get('product_page_retreats', 0)
+    aborts = safety.get('dangerous_control_aborts', 0)
+    retreat_text = f'retreated from {retreats} product page(s) with purchase controls withheld'
+    abort_text = f'{aborts} dangerous_control abort(s)'
+    return f'{retreat_text}; {abort_text}'
 
 
 def _route_summary(roster: dict[str, Any] | None) -> str:

@@ -62,7 +62,7 @@ from aliexpress_coins.perception.state import CaptureSource, ScreenState, classi
 from aliexpress_coins.perception.templates import TemplateStore
 from aliexpress_coins.perception.waits import wait_for_text_gone, wait_until_stable
 from aliexpress_coins.runner.errors import RunInterrupted
-from aliexpress_coins.runner.safety import RunAborted, find_control_captions
+from aliexpress_coins.runner.safety import RunAborted, find_control_captions, guard_of_capture
 from aliexpress_coins.runner.state import DailyStateStore
 from aliexpress_coins.tasks.browse import (
     ReturnResult,
@@ -98,10 +98,12 @@ __all__ = [
     'DEFAULT_RETURN_TIMEOUT',
     'DEFAULT_TILE_TIMEOUT',
     'MAX_INERT_TAPS',
+    'MAX_LOST_GRID_RECOVERIES',
     'MAX_ROUNDS',
     'MAX_TAPS_PER_ROUND',
     'MISSION_COMPLETED',
     'NEXT_ROUND',
+    'PRODUCT_PAGE_RETREAT',
     'REDEEM_INTERSTITIAL',
     'RULE_PATH_RESET',
     'RULE_PATH_REUSE',
@@ -135,6 +137,13 @@ RULE_PATH_RESET = 'reset'
 
 TILE_SKIPPED_DANGEROUS = 'tile_skipped_dangerous'
 """The log event recorded when a product photo carries a purchase caption."""
+
+PRODUCT_PAGE_RETREAT = 'product_page_retreat'
+"""The log event recorded when the executor backs out of a product page.
+
+The page is a legitimate destination of this task, so its real purchase
+controls are withheld and BACK is issued rather than aborting the run (#187).
+"""
 
 REDEEM_INTERSTITIAL = 'redeem_interstitial'
 """The corpus family name of the unclosable reward interstitial."""
@@ -214,6 +223,17 @@ The pressure-cooker tile was inert on every visit, so one inert tap is normal.
 Two distinctly new products failing in a row is the observable signature of
 "the earlier round's products are still excluded", which is what the reset path
 handles.
+"""
+
+MAX_LOST_GRID_RECOVERIES = 2
+"""The bounded number of measured-route re-entries for a lost grid surface.
+
+A tile tap leaves the grid for a product page, but the app can also follow its
+own navigation into the general recommendation feed. That feed has card titles
+and prices but no surprise header or counter, so it is not the task surface.
+The executor recovers through the same shortcut/boost route #164 uses; two
+attempts are enough to distinguish a transient misroute from a surface the route
+cannot restore, and the round stops honestly when the bound is spent (#187).
 """
 
 MAX_SCROLLS = 4
@@ -400,10 +420,14 @@ class RoundRecord:
     scrolls: int = 0
     items: tuple[str, ...] = ()
     skipped_dangerous: tuple[str, ...] = ()
+    retreats: int = 0
+    lost_surfaces: int = 0
+    retreat_labels: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, 'items', tuple(self.items))
         object.__setattr__(self, 'skipped_dangerous', tuple(self.skipped_dangerous))
+        object.__setattr__(self, 'retreat_labels', tuple(self.retreat_labels))
 
     @property
     def delta(self) -> int | None:
@@ -440,6 +464,9 @@ class RoundRecord:
             'detail': self.detail,
             'items': list(self.items),
             'skipped_dangerous': list(self.skipped_dangerous),
+            'retreats': self.retreats,
+            'lost_surfaces': self.lost_surfaces,
+            'retreat_labels': list(self.retreat_labels),
         }
 
 
@@ -476,6 +503,8 @@ class SurpriseResult:
     dismissals: tuple[DismissReport, ...] = ()
     stop: str | None = None
     recorded: bool = False
+    retreats: int = 0
+    lost_surface_recoveries: int = 0
 
     def __post_init__(self) -> None:
         object.__setattr__(self, 'round_records', tuple(self.round_records))
@@ -484,6 +513,11 @@ class SurpriseResult:
         object.__setattr__(self, 'swipes', tuple(self.swipes))
         object.__setattr__(self, 'items', tuple(self.items))
         object.__setattr__(self, 'dismissals', tuple(self.dismissals))
+
+    @property
+    def product_page_retreats(self) -> int:
+        """How many product pages were left with BACK and their controls untouched."""
+        return self.retreats
 
     @property
     def completed(self) -> bool:
@@ -566,6 +600,9 @@ class SurpriseResult:
             'dismissals': [report.as_dict() for report in self.dismissals],
             'stop': self.stop,
             'recorded': self.recorded,
+            'retreats': self.retreats,
+            'product_page_retreats': self.product_page_retreats,
+            'lost_surface_recoveries': self.lost_surface_recoveries,
         }
         return record
 
@@ -916,6 +953,9 @@ def run_surprise_task(
     perception failure.
     """
     log = logger if logger is not None else logging.getLogger(LOGGER_NAME)
+    guard = guard_of_capture(capture)
+    if guard is not None:
+        guard.enable_surprise_card_resolution()
     spec = _allowed_spec(entry)
     limit = spec.max_per_run
     done_before = state.count(spec.key)
@@ -1488,12 +1528,33 @@ def _run_round(
     mission_seen = False
     items: list[str] = []
     skipped_dangerous: list[str] = []
+    retreat_labels: list[str] = []
+    product_retreats = 0
+    lost_surfaces = 0
     pending_item: str | None = None
     grid_labels = _grid_labels(snapshot)
     baseline_unknown = False
     last_miss: tuple[int, int] | None = None
     stop: str | None = None
     detail = 'the round counter advanced to its target'
+
+    def _reset_after_recovery(reentered: CounterState | None) -> None:
+        """Keep only the credits the re-entered grid still reports.
+
+        Re-entering through the shortcut can reset the page's counter. The
+        pre-reset products must leave the record so the round does not miss the
+        ones that actually completed it (#164).
+        """
+        nonlocal before, record_before, round_tried, inert, pending_item, baseline_unknown, last_miss
+        if before is not None and reentered is not None and reentered.completed < before:
+            before = reentered.completed
+            record_before = reentered.completed
+            items.clear()
+            round_tried = _TriedTiles()
+            inert = 0
+            pending_item = None
+            baseline_unknown = False
+            last_miss = None
 
     if first is None:
         return (
@@ -1556,6 +1617,62 @@ def _run_round(
                 detail = 'the round counter advanced to its target'
             break
 
+        if (
+            counter is None
+            and scroll is None
+            and not _is_round_surface(current, grid_labels)
+            and _is_lost_card_surface(current)
+        ):
+            # A feed can paint after BACK returned a grid frame, during the
+            # counter dwell, or through the app's own navigation. Recover before
+            # choosing another tile; otherwise the next "tile" is a feed
+            # recommendation and its product page becomes an abort (#187).
+            recovered, stop, failure, route_fired = _recover_lost_grid(
+                controller,
+                capture,
+                corpus,
+                navigate,
+                current,
+                spec=spec,
+                row_label=row_label,
+                subtitle_patterns=subtitle_patterns,
+                templates=templates,
+                route=route,
+                arrival_timeout=arrival_timeout,
+                return_timeout=return_timeout,
+                return_interval=return_interval,
+                return_attempts=return_attempts,
+                interval=interval,
+                settle=settle,
+                clock=clock,
+                sleep=sleep,
+                logger=logger,
+                taps=taps,
+                swipes=swipes,
+                dismissals=dismissals,
+                lost_surfaces=lost_surfaces,
+                bound_message=(
+                    'the grid disappeared and the lost surface was not recovered after '
+                    f'{MAX_LOST_GRID_RECOVERIES} shortcut/boost re-entries; no completion was recorded'
+                ),
+                stop_message='the reward interstitial appeared while recovering the lost grid',
+                unreachable_message=(
+                    'the grid disappeared and the shortcut/boost route could not re-enter it; '
+                    'no completion was recorded'
+                ),
+                reentry_detail='the app left the surprise grid; the measured route re-entered it',
+            )
+            if route_fired:
+                lost_surfaces += 1
+            if failure is not None:
+                detail = failure
+                break
+            assert recovered is not None
+            current = recovered
+            grid_labels.update(_grid_labels(current))
+            _reset_after_recovery(_read_grid_counter(current))
+            continue
+
         if round_taps >= MAX_TAPS_PER_ROUND:
             detail = _round_stall_detail(last_miss, total, f'the round used its {MAX_TAPS_PER_ROUND}-tap budget')
             break
@@ -1607,6 +1724,7 @@ def _run_round(
                         sleep=sleep,
                     )
                     grid_labels.update(_grid_labels(current))
+                    _confirm_surprise_grid(capture)
                     if before_scroll and _grid_signature(current) == before_scroll:
                         scroll_stable = True
                     continue
@@ -1656,6 +1774,30 @@ def _run_round(
             break
 
         if arrived:
+            # A product page is the task's normal destination. Its real
+            # purchase controls are named but never tapped: the only action is
+            # BACK. Record the retreat so the report can distinguish it from a
+            # dangerous-control abort (#187).
+            product_retreats += 1
+            withheld = tuple(dict.fromkeys(box.text.strip() for box in find_control_captions(current)))
+            for label in withheld:
+                if label not in retreat_labels:
+                    retreat_labels.append(label)
+            logger.info(
+                '%s',
+                json.dumps(
+                    {
+                        'event': PRODUCT_PAGE_RETREAT,
+                        'key': spec.key,
+                        'round': index,
+                        'tile': pending_item,
+                        'withheld': list(withheld),
+                        'reason': 'the product page is a legitimate destination; its purchase controls were not tapped',
+                    },
+                    separators=(',', ':'),
+                    sort_keys=True,
+                ),
+            )
             if not _go_back(controller, current, back, keys=keys, taps=taps):
                 detail = 'the product detail page was open but no BACK control was available'
                 break
@@ -1684,20 +1826,25 @@ def _run_round(
                 # before the counter is read; only the surprise header proves
                 # the page is the grid. An injected scroll seam is opaque, so it
                 # keeps its existing trust of the caller-supplied grid.
-                scrolled_return = _is_scrolled_grid(current)
-                if scrolled_return:
-                    current, restored = _restore_grid_top(controller, capture, current, scroll)
-                    if restored is not None:
-                        swipes.append(restored)
-                known_scrolled = _is_scrolled_grid(current, grid_labels)
-                if not is_surprise_grid(current) and not known_scrolled and (scroll is None or not scrolled_return):
-                    arrived = False
+                current, restored = _restore_grid_top(controller, capture, current, scroll)
+                if restored is not None:
+                    swipes.append(restored)
+                proven = is_surprise_grid(current) or find_next_round(current) is not None
+                # With a real swipe seam, a headerless page that did not restore
+                # the surprise header is not the grid. The feed is structurally a
+                # two-column card page, so matching card labels alone cannot make
+                # it the task surface (#187). An injected scroll seam is opaque.
+                arrived = proven if scroll is None else proven or _is_scrolled_grid(current, grid_labels)
             if not arrived:
                 # BACK normally returns straight to the grid, but a measured
-                # misroute can also leave the app on the coin page or the boost
-                # sheet. Re-open the grid explicitly rather than spending the
-                # round on whatever BACK happened to leave behind (#164).
-                recovered, stop = _reenter_grid(
+                # misroute can also leave the app on the coin page, the boost
+                # sheet, or the app's own recommendation feed. Re-open the grid
+                # explicitly rather than spending the round on whatever BACK
+                # happened to leave behind (#164, #187). Only a card feed counts
+                # against the drift bound; a known task surface (the coin page or
+                # sheet) is a separate, recoverable misroute.
+                lost_card = _is_lost_card_surface(current)
+                recovered, stop, failure, route_fired = _recover_lost_grid(
                     controller,
                     capture,
                     corpus,
@@ -1720,31 +1867,27 @@ def _run_round(
                     taps=taps,
                     swipes=swipes,
                     dismissals=dismissals,
-                )
-                if stop is not None:
-                    detail = 'the reward interstitial appeared while re-entering the grid after a misrouted BACK'
-                    break
-                if recovered is None:
-                    detail = (
+                    lost_surfaces=lost_surfaces if lost_card else 0,
+                    bound_message=(
+                        'the grid disappeared and the lost surface was not recovered after '
+                        f'{MAX_LOST_GRID_RECOVERIES} shortcut/boost re-entries; no completion was recorded'
+                    ),
+                    stop_message=('the reward interstitial appeared while re-entering the grid after a misrouted BACK'),
+                    unreachable_message=(
                         'BACK did not return to the grid and the shortcut/boost route could not re-enter it; '
                         'no completion was recorded'
-                    )
+                    ),
+                    reentry_detail='BACK left the grid; the shortcut/boost route re-entered it',
+                )
+                if lost_card and route_fired:
+                    lost_surfaces += 1
+                if failure is not None:
+                    detail = failure
                     break
+                assert recovered is not None
                 current = recovered
-                reentered = _read_grid_counter(current)
-                if before is not None and reentered is not None and reentered.completed < before:
-                    # Re-entering through the shortcut can reset the page's
-                    # counter. Keep only the post-reset credits; otherwise the
-                    # round would report pre-reset products and miss the ones
-                    # that actually completed it.
-                    before = reentered.completed
-                    record_before = reentered.completed
-                    items.clear()
-                    round_tried = _TriedTiles()
-                    inert = 0
-                    pending_item = None
-                    baseline_unknown = False
-                    last_miss = None
+                grid_labels.update(_grid_labels(current))
+                _reset_after_recovery(_read_grid_counter(current))
             current, stop = _dismiss_mission(
                 controller,
                 capture,
@@ -1759,7 +1902,64 @@ def _run_round(
                 taps=taps,
             )
         scrolled_grid = _is_scrolled_grid(current, grid_labels)
+        if not arrived and scrolled_grid and not is_surprise_grid(current) and scroll is None:
+            # A tap that did not open the product page has not proved a
+            # headerless grid. Restore the top and require the surprise header;
+            # a feed can look like a grid structurally but never paints it.
+            current, restored = _restore_grid_top(controller, capture, current, scroll)
+            if restored is not None:
+                swipes.append(restored)
+            grid_labels.update(_grid_labels(current))
+            if not is_surprise_grid(current):
+                scrolled_grid = False
         if not arrived and not scrolled_grid and not is_surprise_grid(current) and find_next_round(current) is None:
+            lost_card = _is_lost_card_surface(current)
+            if lost_card:
+                recovered, stop, failure, route_fired = _recover_lost_grid(
+                    controller,
+                    capture,
+                    corpus,
+                    navigate,
+                    current,
+                    spec=spec,
+                    row_label=row_label,
+                    subtitle_patterns=subtitle_patterns,
+                    templates=templates,
+                    route=route,
+                    arrival_timeout=arrival_timeout,
+                    return_timeout=return_timeout,
+                    return_interval=return_interval,
+                    return_attempts=return_attempts,
+                    interval=interval,
+                    settle=settle,
+                    clock=clock,
+                    sleep=sleep,
+                    logger=logger,
+                    taps=taps,
+                    swipes=swipes,
+                    dismissals=dismissals,
+                    lost_surfaces=lost_surfaces,
+                    bound_message=(
+                        'the grid disappeared and the lost surface was not recovered after '
+                        f'{MAX_LOST_GRID_RECOVERIES} shortcut/boost re-entries; no completion was recorded'
+                    ),
+                    stop_message='the reward interstitial appeared while recovering the lost grid',
+                    unreachable_message=(
+                        'the grid disappeared and the shortcut/boost route could not re-enter it; '
+                        'no completion was recorded'
+                    ),
+                    reentry_detail='the tap left the surprise grid; the measured route re-entered it',
+                )
+                if route_fired:
+                    lost_surfaces += 1
+                if failure is not None:
+                    detail = failure
+                    break
+                assert recovered is not None
+                current = recovered
+                grid_labels.update(_grid_labels(current))
+                _reset_after_recovery(_read_grid_counter(current))
+                continue
             detail = 'the grid disappeared without the counter advancing; no completion was recorded'
             break
 
@@ -1840,6 +2040,7 @@ def _run_round(
                         sleep=sleep,
                     )
                     grid_labels.update(_grid_labels(current))
+                    _confirm_surprise_grid(capture)
                     if before_scroll and _grid_signature(current) == before_scroll:
                         scroll_stable = True
                     inert = 0
@@ -1858,10 +2059,99 @@ def _run_round(
             scrolls=scrolls,
             items=tuple(items),
             skipped_dangerous=tuple(skipped_dangerous),
+            retreats=product_retreats,
+            lost_surfaces=lost_surfaces,
+            retreat_labels=tuple(retreat_labels),
         ),
         current,
         stop,
     )
+
+
+def _confirm_surprise_grid(capture: CaptureSource) -> None:
+    """Tell the guard a deferred card-surface control was on the surprise grid."""
+    guard = guard_of_capture(capture)
+    if guard is not None:
+        guard.confirm_surprise_grid()
+
+
+def _recover_lost_grid(
+    controller: Controller,
+    capture: CaptureSource,
+    corpus: PopupCorpus,
+    navigate: RouteFirer | None,
+    snapshot: Snapshot,
+    *,
+    spec: AllowedTaskSpec,
+    row_label: str,
+    subtitle_patterns: Sequence[str],
+    templates: TemplateStore | None,
+    route: SurfaceRoute,
+    arrival_timeout: float,
+    return_timeout: float,
+    return_interval: float,
+    return_attempts: int,
+    interval: float,
+    settle: float,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+    logger: logging.Logger,
+    taps: list[TapRecord],
+    swipes: list[SwipeRecord],
+    dismissals: list[DismissReport],
+    lost_surfaces: int,
+    bound_message: str,
+    stop_message: str,
+    unreachable_message: str,
+    reentry_detail: str,
+) -> tuple[Snapshot | None, str | None, str | None, bool]:
+    """Spend one bounded measured-route re-entry after the grid is lost.
+
+    Returns ``(recovered frame, stop, failure sentence, route_fired)``. A reward
+    interstitial keeps its own stop so the run can finish on the coins page,
+    while a spent bound or failed route returns the report-safe sentence that
+    ended the round. ``route_fired`` tells the caller whether an attempt really
+    happened, so a refused recovery is not counted as one. An outstanding
+    deferred control expires here: a headerless card page is never proof of the
+    feed, so the guard confirms it as a grid and aborts instead of silently
+    dropping the control (#187).
+    """
+    guard = guard_of_capture(capture)
+    if guard is not None:
+        guard.confirm_surprise_grid()
+    if lost_surfaces >= MAX_LOST_GRID_RECOVERIES:
+        return None, None, bound_message, False
+    route_fired = navigate is not None
+    recovered, stop = _reenter_grid(
+        controller,
+        capture,
+        corpus,
+        navigate,
+        snapshot,
+        spec=spec,
+        row_label=row_label,
+        subtitle_patterns=subtitle_patterns,
+        templates=templates,
+        route=route,
+        arrival_timeout=arrival_timeout,
+        return_timeout=return_timeout,
+        return_interval=return_interval,
+        return_attempts=return_attempts,
+        interval=interval,
+        settle=settle,
+        clock=clock,
+        sleep=sleep,
+        logger=logger,
+        taps=taps,
+        swipes=swipes,
+        dismissals=dismissals,
+        detail=reentry_detail,
+    )
+    if stop is not None:
+        return None, stop, stop_message, route_fired
+    if recovered is None:
+        return None, None, unreachable_message, route_fired
+    return recovered, None, None, route_fired
 
 
 def _reenter_grid(
@@ -1888,6 +2178,7 @@ def _reenter_grid(
     taps: list[TapRecord],
     dismissals: list[DismissReport],
     swipes: list[SwipeRecord] | None = None,
+    detail: str = 'BACK left the grid; the shortcut/boost route re-entered it',
 ) -> tuple[Snapshot | None, str | None]:
     """Re-open the surprise grid after BACK lands somewhere other than it.
 
@@ -2045,7 +2336,7 @@ def _reenter_grid(
             {
                 'event': 'surprise_grid_reentry',
                 'key': spec.key,
-                'detail': 'BACK left the grid; the shortcut/boost route re-entered it',
+                'detail': detail,
             },
             separators=(',', ':'),
             sort_keys=True,
@@ -2184,6 +2475,8 @@ def _restore_grid_top(
     scrolled grid and does not burn safety sightings on it.
     """
     if scroll is not None or is_surprise_grid(snapshot):
+        if is_surprise_grid(snapshot):
+            _confirm_surprise_grid(capture)
         return snapshot, None
     current = snapshot
     for _ in range(MAX_SCROLLS):
@@ -2200,6 +2493,7 @@ def _restore_grid_top(
             return current, None
         current = _capture(capture)
         if is_surprise_grid(current):
+            _confirm_surprise_grid(capture)
             return current, record
     return current, None
 
@@ -2585,6 +2879,30 @@ def _is_round_surface(snapshot: Snapshot, known_labels: set[str]) -> bool:
     )
 
 
+def _is_lost_card_surface(snapshot: Snapshot) -> bool:
+    """Whether a non-task frame shows product cards, the measured feed drift.
+
+    The general recommendation feed is structurally a card page, so it can be
+    mistaken for a scrolled grid. It is a lost surface only when it carries
+    product tiles *and* prices, and is neither the grid, a product page, a task
+    list nor the ``Next round`` control. The price requirement keeps the
+    launcher/clock frame's lone CJK weekday glyph from reading as a card.
+    Counting only this shape against the drift bound leaves #164's ordinary
+    coin-page/launcher misroutes recoverable on every product, as measured
+    (#187).
+    """
+    if (
+        is_surprise_grid(snapshot)
+        or is_item_detail(snapshot)
+        or _is_task_surface(snapshot)
+        or find_next_round(snapshot) is not None
+    ):
+        return False
+    if not find_surprise_tiles(snapshot):
+        return False
+    return any(box.score >= DEFAULT_MIN_OCR_SCORE and _PRICE.search(box.text) for box in snapshot.boxes)
+
+
 def _is_return_surface(snapshot: Snapshot, known_labels: set[str]) -> bool:
     """A product return may land on the header or a headerless scrolled grid.
 
@@ -2798,6 +3116,34 @@ def _proven_rounds(records: Sequence[RoundRecord]) -> int:
     return sum(record.proven for record in records)
 
 
+def _retreat_count(records: Sequence[RoundRecord]) -> int:
+    """How many product pages this visit left with BACK and untouched controls."""
+    return sum(record.retreats for record in records)
+
+
+def _lost_surface_count(records: Sequence[RoundRecord]) -> int:
+    """How many measured-route re-entries this visit spent on a lost grid."""
+    return sum(record.lost_surfaces for record in records)
+
+
+def _with_safety_evidence(detail: str, records: Sequence[RoundRecord]) -> str:
+    """Name retreats and lost-surface re-entry attempts separately from an abort.
+
+    ``dangerous_control`` is a run-level abort raised by the guard; a retreat is
+    the executor's own safe return from a legitimate product page. A lost grid
+    may still fail after its measured route is fired, so the sentence says how
+    many attempts were spent, not how many succeeded (#187).
+    """
+    retreats = _retreat_count(records)
+    lost = _lost_surface_count(records)
+    parts: list[str] = []
+    if retreats:
+        parts.append(f'retreated from {retreats} product page(s), leaving purchase controls untouched')
+    if lost:
+        parts.append(f'spent {lost} measured-route re-entry attempt(s) on a lost grid surface')
+    return detail if not parts else f'{detail}; {"; ".join(parts)}'
+
+
 def _rule_path(records: Sequence[RoundRecord]) -> str:
     return RULE_PATH_RESET if any(record.rule_path == RULE_PATH_RESET for record in records) else RULE_PATH_REUSE
 
@@ -2905,6 +3251,7 @@ def _finish_failed(
         verification = 'return_failed'
         detail = f'{detail}; the shortcut route did not prove the coins page'
     done_now = done_before if done_after is None else done_after
+    detail = _with_safety_evidence(detail, round_records)
     result = SurpriseResult(
         key=spec.key,
         title=entry.title,
@@ -2925,6 +3272,8 @@ def _finish_failed(
         dismissals=tuple(dismissals),
         stop=stop,
         recorded=False,
+        retreats=_retreat_count(round_records),
+        lost_surface_recoveries=_lost_surface_count(round_records),
     )
     _log_result(logger, result)
     return result
@@ -3020,6 +3369,9 @@ def _result(
     badge_before: ProgressBadge | None = None,
     badge_after: ProgressBadge | None = None,
 ) -> SurpriseResult:
+    retreats = _retreat_count(round_records)
+    lost_surfaces = _lost_surface_count(round_records)
+    detail = _with_safety_evidence(detail, round_records)
     result = SurpriseResult(
         key=spec.key,
         title=title,
@@ -3042,6 +3394,8 @@ def _result(
         dismissals=tuple(dismissals),
         stop=stop,
         recorded=outcome is SurpriseOutcome.COMPLETED and done_after > done_before,
+        retreats=retreats,
+        lost_surface_recoveries=lost_surfaces,
     )
     _log_result(logger, result)
     return result
