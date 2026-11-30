@@ -309,6 +309,19 @@ class RosterEntry:
         return tuple(unique)
 
     @property
+    def card_patterns(self) -> tuple[str, ...]:
+        """Labels that prove this row's family, including measured card subtitles.
+
+        These are the catalogue's title patterns plus the subtitle copy the
+        measured card renders around its control. They locate a split card and
+        prove the title and button belong together; they are not additional
+        allow patterns.
+        """
+        if self.spec is None:
+            return ()
+        return (*self.spec.label_patterns, *self.spec.card_subtitles)
+
+    @property
     def denied(self) -> bool:
         """Whether the catalogue refused this row."""
         return self.decision.denied
@@ -3032,6 +3045,9 @@ def _prefix_known_title(row: Row) -> str | None:
             full = normalize(title)
             if full != folded and full.startswith(folded):
                 return title
+        whole = _whole_known_title(text)
+        if whole is not None and whole in TASK_TITLES:
+            return whole
         return None
     return None
 
@@ -3043,7 +3059,7 @@ def orphan_subtitle_patterns(catalogue: TaskCatalogue) -> dict[str, tuple[str, .
         decision = catalogue.decide(title)
         patterns: tuple[str, ...] = ()
         if decision.spec is not None:
-            patterns = decision.spec.label_patterns
+            patterns = (*decision.spec.label_patterns, *decision.spec.card_subtitles)
         elif decision.rule is not None:
             try:
                 patterns = catalogue.denied_by_key(decision.rule).label_patterns
@@ -3106,7 +3122,7 @@ def merge_orphan_known_titles(
             and following.top - row.bottom <= tolerance
             and not any(_whole_known_title(box.text) is not None for box in following.boxes)
             and same_card
-            and (has_subtitle or _has_wrapped_card_copy(following, following_action, action_labels))
+            and has_subtitle
         ):
             merged.append(Row((*row.boxes, *following.boxes)))
             index += 2
@@ -3129,27 +3145,6 @@ def _card_copy_text(row: Row, action_labels: Sequence[str]) -> str:
         box.text.strip()
         for box in row.boxes
         if box is not action and not _is_reward_text(box.text) and parse_progress_badge(box.text) is None
-    )
-
-
-def _has_wrapped_card_copy(row: Row, action: TextBox, action_labels: Sequence[str]) -> bool:
-    """Whether a card row has a text line wrapped below its control.
-
-    The measured card prints the subtitle around ``GO`` (``Earn by using
-    keywords to`` / ``GO`` / ``explore items``), so copy below the control is
-    evidence that the row is a card body rather than another task's title. A
-    badge or ``+1`` is not evidence: every row prints them, and accepting one
-    would let a title whose own control failed borrow the next row's button.
-    """
-    return any(
-        box is not action
-        and box.score >= DEFAULT_MIN_OCR_SCORE
-        and box.center[1] > action.center[1]
-        and not _is_action_text(box.text, action_labels)
-        and parse_progress_badge(box.text) is None
-        and not _is_reward_text(box.text)
-        and any(character.isalpha() for character in box.text)
-        for box in row.boxes
     )
 
 

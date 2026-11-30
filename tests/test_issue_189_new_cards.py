@@ -120,6 +120,7 @@ def test_all_six_rows_parse_from_the_recorded_frames(
     assert order.denied
     assert order.rule == 'spending_order'
     assert order.progress_text == '0/3'
+    assert order.card_patterns == ()
 
     recently = entries['Browse recently viewed items']
     assert recently.key == 'recently_viewed'
@@ -186,7 +187,7 @@ def test_the_executor_finds_the_action_on_the_new_card(
         row, action, badge = find_task_row(
             frames['top'],
             title,
-            subtitle_patterns=entry.spec.label_patterns,
+            subtitle_patterns=entry.card_patterns,
         )
         assert row is not None, title
         assert action is not None, title
@@ -197,8 +198,32 @@ def test_the_executor_finds_the_action_on_the_new_card(
     _, _, badge = find_task_row(
         frames['top'],
         'Browse recently viewed items',
-        subtitle_patterns=recently.spec.label_patterns,
+        subtitle_patterns=recently.card_patterns,
     )
+    assert badge is None
+
+
+def test_a_split_recently_viewed_card_rejoins_from_its_card_subtitle(
+    catalogue: TaskCatalogue,
+) -> None:
+    """The measured subtitle proves ownership; arbitrary copy would not."""
+    frame = _snapshot(
+        _box('Browse recently viewed items', 100, 400, 900, 450),
+        _box('Coins deal on viewed, in-cart', 100, 510, 800, 560),
+        _box('GO', 980, 530, 1040, 580),
+        _box('items', 100, 590, 300, 640),
+        _box('+1', 100, 670, 160, 720),
+    )
+
+    roster = enumerate_roster(frame, catalogue, route=DiscoveryRoute.BOOST)
+    entry = next(entry for entry in roster.entries if entry.key == 'recently_viewed')
+
+    assert entry.title == 'Browse recently viewed items'
+    assert entry.subtitle == 'Coins deal on viewed, in-cart items'
+    assert entry.action is not None
+    row, action, badge = find_task_row(frame, entry.title, subtitle_patterns=entry.card_patterns)
+    assert row is not None
+    assert action is not None
     assert badge is None
 
 
@@ -218,20 +243,22 @@ def test_a_titled_card_with_broken_structure_is_named_not_dropped(
 def test_a_badge_and_reward_do_not_lend_the_next_rows_action(
     catalogue: TaskCatalogue,
 ) -> None:
-    """A marker is not ownership: every new-sheet row prints ``+1`` (#183/#189)."""
+    """A marker or arbitrary wrapped text is not ownership (#183/#189)."""
     frame = _snapshot(
-        _box('Daily check-in', 100, 500, 700, 540),
-        _box('Mystery task', 100, 600, 700, 640),
-        _box('0/3', 900, 600, 1000, 630),
-        _box('GO', 980, 610, 1040, 650),
-        _box('+1', 100, 670, 160, 700),
+        _box('Daily check-in', 100, 400, 700, 450),
+        _box('Mystery task', 100, 510, 700, 560),
+        _box('0/3', 900, 520, 1000, 550),
+        _box('GO', 980, 540, 1040, 580),
+        _box('A mystery subtitle line', 100, 590, 700, 640),
+        _box('+1', 100, 670, 160, 720),
     )
 
     roster = enumerate_roster(frame, catalogue, route=DiscoveryRoute.BOOST)
 
     assert not any(entry.title == 'Daily check-in' and entry.action is not None for entry in roster.entries)
     assert not any(entry.title == 'Daily check-in' and entry.dispatchable for entry in roster.entries)
-    row, action, _badge = find_task_row(frame, 'Daily check-in')
+    spec = catalogue.allowed_by_key('boost_checkin')
+    row, action, _badge = find_task_row(frame, 'Daily check-in', subtitle_patterns=spec.label_patterns)
     assert row is not None
     assert action is None
 
@@ -270,9 +297,22 @@ def test_a_wrapped_title_rejoins_before_the_catalogue_lookup(
     _row, action, _badge = find_task_row(
         frame,
         'Check in to win Shopping credits',
-        subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
+        subtitle_patterns=entry.card_patterns,
     )
     assert action is not None
+
+
+def test_a_fuzzy_partial_title_is_reported_not_dropped(
+    catalogue: TaskCatalogue,
+) -> None:
+    """One OCR box with ``credite`` still names the family (#189)."""
+    frame = _snapshot(_box('Check in to win Shopping credite', 100, 400, 800, 450))
+
+    roster = enumerate_roster(frame, catalogue, route=DiscoveryRoute.BOOST)
+
+    assert roster.card_structure_titles == ('Check in to win Shopping credits',)
+    assert roster.card_structure_keys == ('shopping_credits_checkin',)
+    assert roster.incomplete is True
 
 
 def test_an_unreadable_card_survives_a_later_read(
