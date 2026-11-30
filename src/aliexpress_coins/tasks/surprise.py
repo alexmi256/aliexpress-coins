@@ -2116,11 +2116,11 @@ def _recover_lost_grid(
     feed, so the guard confirms it as a grid and aborts instead of silently
     dropping the control (#187).
     """
-    if lost_surfaces >= MAX_LOST_GRID_RECOVERIES:
-        return None, None, bound_message, False
     guard = guard_of_capture(capture)
     if guard is not None:
         guard.confirm_surprise_grid()
+    if lost_surfaces >= MAX_LOST_GRID_RECOVERIES:
+        return None, None, bound_message, False
     route_fired = navigate is not None
     recovered, stop = _reenter_grid(
         controller,

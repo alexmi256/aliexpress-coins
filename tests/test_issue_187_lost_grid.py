@@ -1023,3 +1023,60 @@ def test_a_tap_onto_a_scrolled_grid_with_buy_now_aborts_before_reentry(
 
     assert raised.value.code is AbortCode.DANGEROUS_CONTROL
     assert 'Buy now' in raised.value.reason
+
+
+def test_a_deferred_control_expires_before_the_recovery_bound() -> None:
+    guard = SafetyGuard()
+    world = _World({'boost': (_boost_frame(),)}, {})
+    capture = guard.wrap(world.capture)
+
+    with guard.task(SURPRISE_TITLE, key='surprise_items'):
+        guard.enable_surprise_card_resolution()
+        guard.inspect(_feed_with_buy_now())
+        with pytest.raises(RunAborted) as raised:
+            _recover_lost_grid(
+                cast(Any, None),
+                capture,
+                cast(Any, None),
+                None,
+                _feed_with_buy_now(),
+                spec=cast(Any, None),
+                row_label='',
+                subtitle_patterns=(),
+                templates=None,
+                route=SurfaceRoute.SHORTCUT,
+                arrival_timeout=0.0,
+                return_timeout=0.0,
+                return_interval=0.0,
+                return_attempts=1,
+                interval=0.0,
+                settle=0.0,
+                clock=lambda: 0.0,
+                sleep=lambda _seconds: None,
+                logger=logging.getLogger(__name__),
+                taps=[],
+                swipes=[],
+                dismissals=[],
+                lost_surfaces=MAX_LOST_GRID_RECOVERIES,
+                bound_message='the bound was spent',
+                stop_message='stop',
+                unreachable_message='unreachable',
+                reentry_detail='detail',
+            )
+
+    assert raised.value.code is AbortCode.DANGEROUS_CONTROL
+    assert 'Buy now' in raised.value.reason
+
+
+def test_a_task_ending_with_an_unresolved_deferred_control_aborts() -> None:
+    guard = SafetyGuard()
+
+    def defer_without_resolving() -> None:
+        guard.enable_surprise_card_resolution()
+        guard.inspect(_feed_with_buy_now())
+
+    with pytest.raises(RunAborted) as raised, guard.task(SURPRISE_TITLE, key='surprise_items'):
+        defer_without_resolving()
+
+    assert raised.value.code is AbortCode.DANGEROUS_CONTROL
+    assert 'Buy now' in raised.value.reason

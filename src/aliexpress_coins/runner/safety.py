@@ -301,8 +301,17 @@ class SafetyGuard:
                 self._task_label = None
                 self._task_key = None
                 self._resolve_surprise_card_controls = False
+                pending = self._pending_surprise_control
                 self._pending_surprise_control = None
-            self._reset_streak()
+                self._reset_streak()
+                if pending is not None:
+                    # A task may not end with an unresolved spend control. Clear
+                    # the bookkeeping first, then expire it as the same abort the
+                    # recovery path raises (#187).
+                    reason, report = pending
+                    self._abort(AbortCode.DANGEROUS_CONTROL, reason, report)
+            else:
+                self._reset_streak()
 
     @contextmanager
     def recovering(self) -> Iterator[None]:
