@@ -330,8 +330,10 @@ Read it like this:
   another row; the control is withheld rather than assigned to the container row. When the shared
   action was found on a row with a different title, that row is named in the failure's
   `attributed_to` field and in the warning, so an allowed label wearing another card's control is
-  visible instead of silently dispatched. A recovered split is still reported; an incomplete read
-  keeps the night open instead of letting a swallowed row prove the day is done.
+  visible instead of silently dispatched. A later rotation sample that does not repeat the failure
+  does not clear it: the failure and its orphan count survive the merged roster, so the control stays
+  withheld. A recovered split is still reported; an incomplete read keeps the night open instead of
+  letting a swallowed row prove the day is done.
 - **`taps_issued: 0`** is the proof that the dry run did not touch the app.
 
 A dry run exits `0` only when it positively read a complete roster. Any unreadable surface — still

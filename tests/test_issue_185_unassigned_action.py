@@ -21,7 +21,12 @@ import pytest
 from aliexpress_coins.perception.snapshot import Snapshot
 from aliexpress_coins.runner.report import RunReport, RunStatus
 from aliexpress_coins.tasks.catalogue import load_task_catalogue
-from aliexpress_coins.tasks.discovery import RosterSplitFailure, enumerate_roster
+from aliexpress_coins.tasks.discovery import (
+    RosterSplitFailure,
+    _merge_frame_rosters,
+    enumerate_roster,
+    merge_rosters,
+)
 from tests.test_tasks_discovery import CATALOGUE_PATH, _box, _snapshot
 
 
@@ -62,16 +67,20 @@ def test_the_prize_land_split_failure_counts_its_unassigned_action() -> None:
     assert 'withheld from dispatch' in (roster.warning or '')
 
 
-def test_an_unrecovered_split_action_is_never_dispatchable_even_on_an_allowed_row() -> None:
-    snapshot = _snapshot(
+def _browse_surprise_frame(*, split: bool) -> Snapshot:
+    """An allowed row whose copy may absorb a known task title in the same box."""
+    copy = 'Tap 3 items on this page Turn on notifications' if split else 'Tap 3 items on this page'
+    return _snapshot(
         _box('Earn more coins', 100, 10, 500, 40),
         _box('Browse surprise items', 80, 1100, 700, 1140),
-        _box('Tap 3 items on this page Turn on notifications', 80, 1150, 700, 1190),
+        _box(copy, 80, 1150, 700, 1190),
         _box('GD', 980, 1181, 1040, 1211),
         _box('+1', 700, 1195, 760, 1225),
     )
 
-    roster = enumerate_roster(snapshot, load_task_catalogue(CATALOGUE_PATH))
+
+def test_an_unrecovered_split_action_is_never_dispatchable_even_on_an_allowed_row() -> None:
+    roster = enumerate_roster(_browse_surprise_frame(split=True), load_task_catalogue(CATALOGUE_PATH))
 
     entry = roster.entries[0]
     assert entry.title == 'Browse surprise items'
@@ -89,7 +98,7 @@ def test_an_unrecovered_split_action_is_never_dispatchable_even_on_an_allowed_ro
     assert failure.attributed_to == 'Browse surprise items'
 
 
-def test_a_later_merge_cannot_re_assign_the_withheld_action() -> None:
+def test_a_constructed_roster_cannot_re_assign_the_withheld_action() -> None:
     clean = enumerate_roster(
         _snapshot(
             _box('Earn more coins', 100, 10, 500, 40),
@@ -108,14 +117,52 @@ def test_a_later_merge_cannot_re_assign_the_withheld_action() -> None:
         detail='the shared control could not be assigned to its own card',
     )
 
-    # A rotation merge can add the action back from a sample that read the row
-    # cleanly. The Roster guard re-checks its own rows, so the count and the
-    # dispatch target still tell the same story as the failure.
+    # A constructed or merged roster can add the action back from a sample that
+    # read the row cleanly. The Roster guard re-checks its own rows, so the count
+    # and the dispatch target still tell the same story as the failure.
     merged = replace(clean, split_failures=(failure,), unassigned_action_count=0)
 
     assert merged.split_failures[0].attributed_to == 'Browse surprise items'
     assert merged.entries[0].action is None
     assert merged.entries[0].dispatchable is False
+    assert merged.unassigned_action_count == 1
+
+
+def test_rotation_merge_keeps_the_orphan_action_withheld_in_both_orders() -> None:
+    catalogue = load_task_catalogue(CATALOGUE_PATH)
+    bad = enumerate_roster(_browse_surprise_frame(split=True), catalogue)
+    good = enumerate_roster(_browse_surprise_frame(split=False), catalogue)
+    assert bad.entries[0].action is None
+    assert good.entries[0].action is not None
+
+    for merged in (merge_rosters(bad, good), merge_rosters(good, bad)):
+        assert len(merged.split_failures) == 1
+        assert merged.split_failures[0].recovered is False
+        assert merged.entries[0].action is None
+        assert merged.entries[0].dispatchable is False
+        assert merged.unassigned_action_count == 1
+        assert merged.incomplete is True
+
+    # An accumulated roster with only a split failure is not an empty roster:
+    # its failure and count must survive the merge even without a row.
+    failure_only = replace(bad, entries=())
+    merged = merge_rosters(failure_only, good)
+
+    assert len(merged.split_failures) == 1
+    assert merged.entries[0].action is None
+    assert merged.unassigned_action_count == 1
+    assert merged.incomplete is True
+
+
+def test_frame_merge_deduplicates_ocr_row_variants_of_one_orphan() -> None:
+    catalogue = load_task_catalogue(CATALOGUE_PATH)
+    bad = enumerate_roster(_browse_surprise_frame(split=True), catalogue)
+    failure = bad.split_failures[0]
+    variant = replace(bad, split_failures=(replace(failure, row=f'{failure.row} OCR variant'),))
+
+    merged = _merge_frame_rosters((bad, variant))
+
+    assert len(merged.split_failures) == 1
     assert merged.unassigned_action_count == 1
 
 

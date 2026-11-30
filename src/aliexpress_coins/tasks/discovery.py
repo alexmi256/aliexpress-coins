@@ -28,7 +28,7 @@ import logging
 import os
 import re
 import time
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -682,7 +682,9 @@ class Roster:
         entries = _withhold_split_actions(self.entries, split_failures)
         object.__setattr__(self, 'entries', entries)
         object.__setattr__(self, 'split_failures', split_failures)
-        orphaned = sum(1 for failure in split_failures if not failure.recovered)
+        orphaned = len(
+            {(failure.title, failure.container_title) for failure in split_failures if not failure.recovered}
+        )
         if orphaned > self.unassigned_action_count:
             # An unrecovered split owns an action no row can be shown to own.
             # A merged frame can otherwise restore the action elsewhere and
@@ -2508,6 +2510,25 @@ def collect_roster(
     )
 
 
+def _merge_split_failures(failures: Iterable[RosterSplitFailure]) -> tuple[RosterSplitFailure, ...]:
+    """Union split failures by the conflict they describe, preferring a failed split.
+
+    OCR row text varies between samples of the same card, so ``row`` is not an
+    identity. An unrecovered reading outranks a recovered one for the same title
+    pair: the raw cluster may have thought a shared OCR box was repaired while
+    the action-aware split still could not assign the control (#185).
+    """
+    merged: dict[tuple[str, str | None], RosterSplitFailure] = {}
+    for failure in failures:
+        key = (failure.title, failure.container_title)
+        existing = merged.get(key)
+        if existing is None:
+            merged[key] = failure
+        else:
+            merged[key] = min(existing, failure, key=lambda item: (item.recovered, item.attributed_to is None))
+    return tuple(merged.values())
+
+
 def merge_rosters(accumulated: Roster | None, current: Roster) -> Roster:
     """Merge two reads of the rotating sheet by identity, keeping the union.
 
@@ -2525,10 +2546,19 @@ def merge_rosters(accumulated: Roster | None, current: Roster) -> Roster:
     failures are the exception: a failure from any sample survives only when no
     sample read that title as a row, because one complete read refutes a partial
     render while a title that was never a row is still unknown.
+
+    Split failures also survive from any sample. A later clean read of the same
+    row does not prove the shared action belongs to that row, so dropping the
+    failure would make the orphan dispatchable again (#185).
     """
     if accumulated is None:
         return current
-    if not accumulated.entries and not accumulated.card_structure_failures and not accumulated.card_structure_titles:
+    if (
+        not accumulated.entries
+        and not accumulated.card_structure_failures
+        and not accumulated.card_structure_titles
+        and not accumulated.split_failures
+    ):
         return current
     entries: dict[str, RosterEntry] = {}
     order: list[str] = []
@@ -2544,9 +2574,13 @@ def merge_rosters(accumulated: Roster | None, current: Roster) -> Roster:
         entries[identity] = entry
     card_failures, card_titles, card_keys = _merged_card_structure((accumulated, current))
     settled = tuple(dict.fromkeys((*accumulated.settled_families, *current.settled_families)))
+    split_failures = _merge_split_failures((*accumulated.split_failures, *current.split_failures))
     return replace(
         current,
         entries=tuple(entries[identity] for identity in order),
+        visible_action_count=max(accumulated.visible_action_count, current.visible_action_count),
+        unassigned_action_count=max(accumulated.unassigned_action_count, current.unassigned_action_count),
+        split_failures=split_failures,
         card_structure_failures=card_failures,
         card_structure_titles=card_titles,
         card_structure_keys=card_keys,
@@ -2698,7 +2732,6 @@ def _merge_frame_rosters(rosters: Sequence[Roster]) -> Roster:
     first = rosters[0]
     entries: dict[str, RosterEntry] = {}
     order: list[str] = []
-    failures: dict[tuple[str, str | None, str, bool], RosterSplitFailure] = {}
     for roster in rosters:
         for entry in roster.entries:
             identity = normalize(entry.title)
@@ -2707,8 +2740,7 @@ def _merge_frame_rosters(rosters: Sequence[Roster]) -> Roster:
                 order.append(identity)
             elif entries[identity].action is None and entry.action is not None:
                 entries[identity] = entry
-        for failure in roster.split_failures:
-            failures.setdefault((failure.title, failure.container_title, failure.row, failure.recovered), failure)
+    failures = _merge_split_failures(failure for roster in rosters for failure in roster.split_failures)
     card_failures, card_titles, card_keys = _merged_card_structure(rosters)
     settled = tuple(dict.fromkeys(key for roster in rosters for key in roster.settled_families))
     return Roster(
@@ -2718,7 +2750,7 @@ def _merge_frame_rosters(rosters: Sequence[Roster]) -> Roster:
         default_deny_reason=first.default_deny_reason,
         visible_action_count=max((roster.visible_action_count for roster in rosters), default=0),
         unassigned_action_count=max((roster.unassigned_action_count for roster in rosters), default=0),
-        split_failures=tuple(failures.values()),
+        split_failures=failures,
         card_structure_failures=card_failures,
         card_structure_titles=card_titles,
         card_structure_keys=card_keys,
