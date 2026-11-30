@@ -766,6 +766,16 @@ def find_task_row(
     """
     match = find_text(snapshot, title, min_score=DEFAULT_MIN_SCORE, min_ocr_score=DEFAULT_MIN_OCR_SCORE)
     if match is None:
+        # A wrapped title (``Check in to win Shopping`` / ``credits``) has no
+        # single OCR box carrying the full label. The catalogue subtitle alias
+        # is the same family, so it locates the card without a second lookup.
+        for pattern in subtitle_patterns:
+            if pattern == title:
+                continue
+            match = find_text(snapshot, pattern, min_score=DEFAULT_MIN_SCORE, min_ocr_score=DEFAULT_MIN_OCR_SCORE)
+            if match is not None:
+                break
+    if match is None:
         return None, None, None
     rows = list(group_rows(snapshot.boxes, snapshot.geometry))
     rows = merge_orphan_known_titles(

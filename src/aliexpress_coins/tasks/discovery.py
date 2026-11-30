@@ -2279,6 +2279,13 @@ def enumerate_roster(
                 ):
                     card_failure_titles.append(found[0])
                     card_failure_keys.append(found[2].rule)
+                elif found is None:
+                    # A wrapped title whose continuation line is unreadable is
+                    # still a partly read card, not an absent one (#189).
+                    prefix = _prefix_known_title(row)
+                    if prefix is not None:
+                        card_failure_titles.append(prefix)
+                        card_failure_keys.append(catalogue.decide(prefix).rule)
                 continue
             identity = normalize(claimed.title)
             if not identity or identity in seen:
@@ -2287,7 +2294,16 @@ def enumerate_roster(
             entries.append(claimed)
             continue
         candidates = _title_candidates(row, action, action_labels)
-        title, subtitle = _copy_text(candidates)
+        wrapped = _joined_known_title(candidates)
+        title: str | None
+        subtitle: str | None
+        if wrapped is not None:
+            title, consumed = wrapped
+            subtitle = ' '.join(box.text.strip() for box in candidates[consumed:] if box.text.strip()) or None
+            title_elements = tuple(box.text for box in candidates[:consumed])
+        else:
+            title, subtitle = _copy_text(candidates)
+            title_elements = (candidates[0].text,) if candidates else ()
         if title is None:
             # An action-bearing row with no readable title is not a roster
             # row. Counting it keeps the read honest: it can never become an
@@ -2306,7 +2322,7 @@ def enumerate_roster(
         # said "unassigned" (#185).
         orphan = orphan_actions.get(id(action))
         entry_action = None if orphan is not None else action
-        policy_context = _policy_context(snapshot, row, candidates, action=action)
+        policy_context = _policy_context(snapshot, row, candidates, action=action, title_elements=title_elements)
         decision = catalogue.decide(title, subtitle=subtitle, context=policy_context)
         entries.append(
             RosterEntry(
@@ -2995,6 +3011,31 @@ def _whole_known_title(text: str) -> str | None:
     return None
 
 
+def _prefix_known_title(row: Row) -> str | None:
+    """The known title whose beginning this card's first line reads.
+
+    A card cut by the fold can show only ``Check in to win Shopping`` with its
+    ``credits`` continuation below the screen (2026-11-30). The fragment is not
+    a catalogue label, but it is a prefix of one, so the card is reported as
+    unreadable under the full title instead of vanishing from the union. Only
+    the first text-bearing box is considered: a lower line is the card's
+    subtitle, not a second title.
+    """
+    for box in row.boxes:
+        text = box.text.strip()
+        if box.score < DEFAULT_MIN_OCR_SCORE or not any(character.isalpha() for character in text):
+            continue
+        folded = normalize(text)
+        if len(folded.split()) < 2:
+            return None
+        for title in TASK_TITLES:
+            full = normalize(title)
+            if full != folded and full.startswith(folded):
+                return title
+        return None
+    return None
+
+
 def orphan_subtitle_patterns(catalogue: TaskCatalogue) -> dict[str, tuple[str, ...]]:
     """Map each measured task title to its catalogue subtitle aliases."""
     hints: dict[str, tuple[str, ...]] = {}
@@ -3032,9 +3073,11 @@ def merge_orphan_known_titles(
 
     A merge is allowed only when the two rows came from one raw OCR card and the
     lower row is provably that card's body: it carries a catalogue subtitle
-    alias, a progress badge, or a reward marker. Proximity alone is not
+    alias, or a text line wrapped below the control. Proximity alone is not
     evidence: a known title whose control failed to render must not borrow the
-    next task row's button, or default-deny could be bypassed.
+    next task row's button, or default-deny could be bypassed. A badge or
+    ``+1`` alone is not card-body evidence: every row prints them, so the next
+    card's markers would otherwise let a failed title borrow its button.
     """
     cluster_of = _cluster_index(snapshot)
     hints = subtitle_patterns or {}
@@ -3042,8 +3085,9 @@ def merge_orphan_known_titles(
     index = 0
     while index < len(rows):
         row = rows[index]
-        title = _whole_known_title(row.text)
+        title = _whole_known_title(row.text) or _prefix_known_title(row)
         following = rows[index + 1] if index + 1 < len(rows) else None
+        following_action = find_action_in_row(following, action_labels) if following is not None else None
         same_card = (
             following is not None
             and _cluster_identity(row, cluster_of) is not None
@@ -3058,11 +3102,11 @@ def merge_orphan_known_titles(
             and title is not None
             and title in TASK_TITLES
             and following is not None
-            and find_action_in_row(following, action_labels) is not None
+            and following_action is not None
             and following.top - row.bottom <= tolerance
             and not any(_whole_known_title(box.text) is not None for box in following.boxes)
             and same_card
-            and (has_subtitle or _has_card_marker(following, action_labels))
+            and (has_subtitle or _has_wrapped_card_copy(following, following_action, action_labels))
         ):
             merged.append(Row((*row.boxes, *following.boxes)))
             index += 2
@@ -3088,18 +3132,23 @@ def _card_copy_text(row: Row, action_labels: Sequence[str]) -> str:
     )
 
 
-def _has_card_marker(row: Row, action_labels: Sequence[str]) -> bool:
-    """Whether a card row carries its own progress badge or ``+1`` reward.
+def _has_wrapped_card_copy(row: Row, action: TextBox, action_labels: Sequence[str]) -> bool:
+    """Whether a card row has a text line wrapped below its control.
 
-    The new sheet prints ``0/2`` above the control and ``+1`` below it; a bare
-    title followed by another row's button prints neither. The marker is
-    evidence that the row is a card body, not a separate task whose own control
-    failed to render.
+    The measured card prints the subtitle around ``GO`` (``Earn by using
+    keywords to`` / ``GO`` / ``explore items``), so copy below the control is
+    evidence that the row is a card body rather than another task's title. A
+    badge or ``+1`` is not evidence: every row prints them, and accepting one
+    would let a title whose own control failed borrow the next row's button.
     """
     return any(
-        box.score >= DEFAULT_MIN_OCR_SCORE
+        box is not action
+        and box.score >= DEFAULT_MIN_OCR_SCORE
+        and box.center[1] > action.center[1]
         and not _is_action_text(box.text, action_labels)
-        and (parse_progress_badge(box.text) is not None or _is_reward_text(box.text))
+        and parse_progress_badge(box.text) is None
+        and not _is_reward_text(box.text)
+        and any(character.isalpha() for character in box.text)
         for box in row.boxes
     )
 
@@ -3218,6 +3267,19 @@ def _claimed_title_decision(
     candidates = _title_candidates(row, None, action_labels)
     if not candidates:
         return None
+    wrapped = _joined_known_title(candidates)
+    if wrapped is not None:
+        joined_title, consumed = wrapped
+        joined_subtitle = ' '.join(box.text.strip() for box in candidates[consumed:] if box.text.strip()) or None
+        joined_context = _policy_context(
+            snapshot,
+            row,
+            candidates,
+            title_elements=tuple(box.text for box in candidates[:consumed]),
+        )
+        joined_decision = catalogue.decide(joined_title, context=joined_context)
+        if joined_decision.rule is not None:
+            return joined_title, joined_subtitle, joined_decision, joined_context
     title = candidates[0].text.strip()
     subtitle = _copy_text(candidates)[1]
     policy_context = _policy_context(snapshot, row, candidates)
@@ -3556,6 +3618,32 @@ def _copy_text(candidates: Sequence[TextBox]) -> tuple[str | None, str | None]:
         return None, None
     subtitle = ' '.join(box.text.strip() for box in candidates[1:] if box.text.strip())
     return title, subtitle or None
+
+
+def _joined_known_title(candidates: Sequence[TextBox]) -> tuple[str, int] | None:
+    """The full known title formed by leading OCR boxes, and how many it used.
+
+    The 2026-11-30 card wraps ``Check in to win Shopping`` / ``credits`` across
+    two boxes. Joining them before the catalogue lookup keeps the row's family
+    and its reported title whole, instead of reading a fragment as the title.
+    Only a leading fragment that is a strict prefix of a known *task* title is
+    joined, so a subtitle is never promoted into the title.
+    """
+    if not candidates:
+        return None
+    first = normalize(candidates[0].text)
+    for title in TASK_TITLES:
+        full = normalize(title)
+        if full == first or not full.startswith(first):
+            continue
+        joined = ''
+        for index, box in enumerate(candidates):
+            joined = f'{joined} {box.text.strip()}'.strip()
+            if normalize(joined) == full:
+                return title, index + 1
+            if len(normalize(joined)) >= len(full):
+                break
+    return None
 
 
 def _policy_context(

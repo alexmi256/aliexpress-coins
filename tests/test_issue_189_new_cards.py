@@ -126,9 +126,10 @@ def test_all_six_rows_parse_from_the_recorded_frames(
     assert recently.action is not None
     assert recently.subtitle == 'Coins deal on viewed, in-cart items'
 
-    checkin = entries['Check in to win Shopping']
+    checkin = entries['Check in to win Shopping credits']
     assert checkin.key == 'shopping_credits_checkin'
     assert checkin.action is not None
+    assert checkin.subtitle == "Don't forget to check in today!"
 
     water = entries['Water to win a US $0.10 prize']
     assert water.denied
@@ -145,7 +146,7 @@ def test_all_six_rows_parse_from_the_recorded_frames(
     assert {entry.title for entry in roster.dispatchable_entries} == {
         'Search for what you love',
         'Browse recently viewed items',
-        'Check in to win Shopping',
+        'Check in to win Shopping credits',
     }
 
 
@@ -212,6 +213,66 @@ def test_a_titled_card_with_broken_structure_is_named_not_dropped(
     assert roster.card_structure_titles == ('Search for what you love',)
     assert roster.warning == ("'Search for what you love' had no readable card structure and were not counted")
     assert roster.incomplete is True
+
+
+def test_a_badge_and_reward_do_not_lend_the_next_rows_action(
+    catalogue: TaskCatalogue,
+) -> None:
+    """A marker is not ownership: every new-sheet row prints ``+1`` (#183/#189)."""
+    frame = _snapshot(
+        _box('Daily check-in', 100, 500, 700, 540),
+        _box('Mystery task', 100, 600, 700, 640),
+        _box('0/3', 900, 600, 1000, 630),
+        _box('GO', 980, 610, 1040, 650),
+        _box('+1', 100, 670, 160, 700),
+    )
+
+    roster = enumerate_roster(frame, catalogue, route=DiscoveryRoute.BOOST)
+
+    assert not any(entry.title == 'Daily check-in' and entry.action is not None for entry in roster.entries)
+    assert not any(entry.title == 'Daily check-in' and entry.dispatchable for entry in roster.entries)
+    row, action, _badge = find_task_row(frame, 'Daily check-in')
+    assert row is not None
+    assert action is None
+
+
+def test_a_partial_wrapped_title_is_reported_not_dropped(
+    frames: dict[str, Snapshot],
+    catalogue: TaskCatalogue,
+) -> None:
+    """The top frame cuts ``credits`` from its card; the family must not vanish."""
+    roster = enumerate_roster(frames['top'], catalogue, route=DiscoveryRoute.BOOST)
+
+    assert roster.card_structure_titles == ('Check in to win Shopping credits',)
+    assert roster.card_structure_keys == ('shopping_credits_checkin',)
+    assert roster.incomplete is True
+    assert "'Check in to win Shopping credits' had no readable card structure" in (roster.warning or '')
+
+
+def test_a_wrapped_title_rejoins_before_the_catalogue_lookup(
+    catalogue: TaskCatalogue,
+) -> None:
+    """The live card can split ``Check in to win Shopping`` / ``credits``."""
+    frame = _snapshot(
+        _box('Check in to win Shopping', 100, 400, 700, 450),
+        _box('credits', 100, 510, 300, 560),
+        _box('GO', 980, 530, 1040, 580),
+        _box("Don't forget to check in today!", 100, 590, 700, 640),
+        _box('+1', 100, 670, 160, 720),
+    )
+
+    roster = enumerate_roster(frame, catalogue, route=DiscoveryRoute.BOOST)
+
+    entry = next(entry for entry in roster.entries if entry.key == 'shopping_credits_checkin')
+    assert entry.title == 'Check in to win Shopping credits'
+    assert entry.subtitle == "Don't forget to check in today!"
+    assert entry.dispatchable
+    _row, action, _badge = find_task_row(
+        frame,
+        'Check in to win Shopping credits',
+        subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
+    )
+    assert action is not None
 
 
 def test_an_unreadable_card_survives_a_later_read(
