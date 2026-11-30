@@ -130,13 +130,18 @@ allowed:
   - key: super_discounts
     label_patterns:
       - View Super discounts
+    card_subtitles:
+      - Check out this page for 15 seconds
     category: browse_wait
     wait_seconds: 15
     repeatable: false
     max_per_run: 1
     notes: >-
       A timed view row measured on the 2026-11-23 coin page: ~15 s wait, +1 coin,
-      no purchase step (docs/05 §5b). It sits above the mini-app shortcut strip
+      no purchase step (docs/05 §5b). `Check out this page for 15 seconds` is
+      recorded as a `card_subtitle` because the 2026-11-30 card wraps it around
+      `GO`; it proves the split title and button are one card and is not an
+      allow pattern of its own. It sits above the mini-app shortcut strip
       (Merge Boss / Play & Earn / Prize Land); those tiles are the games, not
       this row. Repeatability and the destination page's own marker are
       unresolved, so one completion per day is the conservative bound.

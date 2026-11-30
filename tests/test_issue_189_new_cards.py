@@ -227,6 +227,30 @@ def test_a_split_recently_viewed_card_rejoins_from_its_card_subtitle(
     assert badge is None
 
 
+def test_a_split_super_discounts_card_rejoins_from_its_card_subtitle(
+    catalogue: TaskCatalogue,
+) -> None:
+    """The live 2026-11-30 card wrapped 'Check out this page for 15' / 'seconds'."""
+    frame = _snapshot(
+        _box('View Super discounts', 100, 400, 800, 450),
+        _box('Check out this page for 15', 100, 510, 800, 560),
+        _box('GO', 980, 530, 1040, 580),
+        _box('seconds', 100, 590, 300, 640),
+        _box('+1', 100, 670, 160, 720),
+    )
+
+    roster = enumerate_roster(frame, catalogue, route=DiscoveryRoute.BOOST)
+    entry = next(entry for entry in roster.entries if entry.key == 'super_discounts')
+
+    assert entry.title == 'View Super discounts'
+    assert entry.subtitle == 'Check out this page for 15 seconds'
+    assert entry.action is not None
+    assert roster.card_structure_failures == 0
+    row, action, _badge = find_task_row(frame, entry.title, subtitle_patterns=entry.card_patterns)
+    assert row is not None
+    assert action is not None
+
+
 def test_a_titled_card_with_broken_structure_is_named_not_dropped(
     catalogue: TaskCatalogue,
 ) -> None:
