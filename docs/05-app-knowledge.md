@@ -84,9 +84,13 @@ entry owns. `unassigned_action_count` counts every action no entry owns, includi
 orphan: when a known title shares one OCR box with another card's copy, its shared action is withheld
 instead of being handed to the container row, so it counts as unassigned and can never dispatch. If
 the shared action was found on a row with a different title, the failure's `attributed_to` names that
-row and the roster warning repeats it; the control is still withheld. A button that never becomes a
-row in any frame likewise stays unassigned and appears as `GO button(s) across N frame(s) but ...
-task action(s) were not enumerated`; one screenful is no longer enough to call the list clean.
+row and the roster warning repeats it; the control is still withheld. When that attributed row is
+refused, denied, blacklisted, excluded or already claimed, the failure is `settled`: the withhold is
+recorded as evidence but does not keep the roster incomplete or the night open (#191). Only a split
+attributed to a row that could still dispatch remains `blocking`; `blocking_unassigned_action_count`
+separates the two from the raw orphan count. A button that never becomes a row in any frame likewise
+stays unassigned and appears as `GO button(s) across N frame(s) but ... task action(s) were not
+enumerated`; one screenful is no longer enough to call the list clean.
 
 ### 4d. The boost sheet is sampled, not a fixed list ✅/⬜/❓ (#149)
 

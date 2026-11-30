@@ -53,7 +53,10 @@ def test_the_prize_land_split_failure_counts_its_unassigned_action() -> None:
     assert roster.titles == ('Water to win a US $0.10 prize',)
     assert roster.visible_action_count == 1
     assert roster.unassigned_action_count == 1
-    assert roster.incomplete is True
+    assert roster.blocking_unassigned_action_count == 0
+    # The attributed row is refused by policy, so the withhold is evidence,
+    # not unfinished work (#191).
+    assert roster.incomplete is False
     entry = roster.entries[0]
     assert entry.action is None
     assert entry.dispatch_target is None
@@ -61,10 +64,12 @@ def test_the_prize_land_split_failure_counts_its_unassigned_action() -> None:
     assert failure.title == 'Prize Land'
     assert failure.recovered is False
     assert failure.attributed_to == 'Water to win a US $0.10 prize'
+    assert failure.settled is True
+    assert failure.attribution == 'settled'
     assert 'found on' in failure.detail
-    assert 'not enumerated' in (roster.warning or '')
+    assert 'not enumerated' not in (roster.warning or '')
     assert 'found on' in (roster.warning or '')
-    assert 'withheld from dispatch' in (roster.warning or '')
+    assert 'withheld from dispatch (settled)' in (roster.warning or '')
 
 
 def _browse_surprise_frame(*, split: bool) -> Snapshot:
@@ -281,6 +286,10 @@ def test_the_count_and_attribution_agree_between_run_json_and_the_summary(tmp_pa
     summary = report.summary_path.read_text(encoding='utf-8')
 
     assert payload['roster']['unassigned_action_count'] == 1
+    assert payload['roster']['blocking_unassigned_action_count'] == 0
     assert payload['roster']['split_failures'][0]['attributed_to'] == 'Water to win a US $0.10 prize'
-    assert '1 task action(s) were not enumerated' in summary
+    assert payload['roster']['split_failures'][0]['settled'] is True
+    assert payload['roster']['split_failures'][0]['attribution'] == 'settled'
+    assert '1 task action(s) were not enumerated' not in summary
     assert "shared action was found on the 'Water to win a US $0.10 prize' row" in summary
+    assert 'withheld from dispatch (settled)' in summary

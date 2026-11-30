@@ -33,7 +33,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from aliexpress_coins.control.controller import Controller, SwipeRecord, TapRecord
 from aliexpress_coins.control.popups import DismissReport, PopupCorpus, _matching_family, dismiss_after
@@ -454,6 +454,12 @@ class RosterSplitFailure:
     identity across samples: a later read may use another allowed label for the
     same family, and the action must stay withheld there too. It is internal
     evidence, not part of the run schema.
+
+    ``settled`` means the attributed row can never dispatch again today: it was
+    refused, denied, blacklisted, excluded or is already claimed. The withhold
+    is then evidence rather than unfinished work and must not keep the night
+    open (#191). The flag is recomputed by :class:`Roster` against its entries
+    and day-state identities.
     """
 
     title: str
@@ -463,6 +469,19 @@ class RosterSplitFailure:
     detail: str
     attributed_to: str | None = None
     attributed_key: str | None = field(default=None, compare=False, repr=False)
+    settled: bool = False
+
+    @property
+    def attribution(self) -> Literal['settled', 'blocking'] | None:
+        """Whether this attributed withhold is settled or still blocking."""
+        if self.recovered or self.attributed_to is None:
+            return None
+        return 'settled' if self.settled else 'blocking'
+
+    @property
+    def blocking(self) -> bool:
+        """Whether this unrecovered split still leaves unfinished work."""
+        return not self.recovered and not self.settled
 
     def as_dict(self) -> dict[str, object]:
         """Render the failure for ``run.json`` and the roster log."""
@@ -473,6 +492,8 @@ class RosterSplitFailure:
             'recovered': self.recovered,
             'detail': self.detail,
             'attributed_to': self.attributed_to,
+            'settled': self.settled,
+            'attribution': self.attribution,
         }
 
 
@@ -499,6 +520,44 @@ def _attribute_split_actions(
         else:
             enriched.append(failure)
     return tuple(enriched)
+
+
+def _settle_split_attributions(
+    entries: Sequence[RosterEntry],
+    failures: Sequence[RosterSplitFailure],
+    settled_families: Collection[str],
+) -> tuple[RosterSplitFailure, ...]:
+    """Mark whether each attributed split sits on a row that cannot dispatch.
+
+    A refused or denied row, a row already claimed on the sheet, and a family
+    the day state has settled (blacklisted, daily limit reached, or no executor)
+    can never be dispatched today. Withholding its shared action is still
+    correct, but it is evidence rather than unfinished work (#191). A row that
+    is still allowed and claimable leaves the failure blocking, because a shared
+    control on a row we might dispatch remains a real hazard.
+    """
+    by_title = {normalize(entry.title): entry for entry in entries}
+    by_key = {entry.key: entry for entry in entries if entry.key is not None}
+    settled = set(settled_families)
+    result: list[RosterSplitFailure] = []
+    for failure in failures:
+        if failure.recovered:
+            result.append(failure if not failure.settled else replace(failure, settled=False))
+            continue
+        owner = by_key.get(failure.attributed_key) if failure.attributed_key is not None else None
+        if owner is None and failure.attributed_to is not None:
+            owner = by_title.get(normalize(failure.attributed_to))
+        if owner is not None:
+            owner_settled = (
+                owner.denied
+                or owner.claimed
+                or (owner.key is not None and owner.key in settled)
+                or (owner.rule is not None and owner.rule in settled)
+            )
+        else:
+            owner_settled = failure.attributed_key is not None and failure.attributed_key in settled
+        result.append(failure if failure.settled == owner_settled else replace(failure, settled=owner_settled))
+    return tuple(result)
 
 
 def _withhold_split_actions(
@@ -705,6 +764,7 @@ class Roster:
         object.__setattr__(self, 'card_structure_keys', keys)
         split_failures = _merge_split_failures(self.split_failures)
         split_failures = _attribute_split_actions(self.entries, split_failures)
+        split_failures = _settle_split_attributions(self.entries, split_failures, self.settled_families)
         entries = _withhold_split_actions(self.entries, split_failures)
         object.__setattr__(self, 'entries', entries)
         object.__setattr__(self, 'split_failures', split_failures)
@@ -789,6 +849,22 @@ class Roster:
         return tuple(entry.title for entry in self.entries)
 
     @property
+    def settled_split_failures(self) -> tuple[RosterSplitFailure, ...]:
+        """Unrecovered splits whose attributed row can never dispatch (#191)."""
+        return tuple(failure for failure in self.split_failures if not failure.recovered and failure.settled)
+
+    @property
+    def blocking_split_failures(self) -> tuple[RosterSplitFailure, ...]:
+        """Unrecovered splits that still leave an action ambiguous on live work."""
+        return tuple(failure for failure in self.split_failures if failure.blocking)
+
+    @property
+    def blocking_unassigned_action_count(self) -> int:
+        """Unassigned actions that are not just a settled split's withheld control."""
+        settled_orphans = len({_split_failure_identity(failure) for failure in self.settled_split_failures})
+        return max(0, self.unassigned_action_count - settled_orphans)
+
+    @property
     def enumeration_complete(self) -> bool:
         """Whether the boost sheet was read to its last row without a bad card (#181).
 
@@ -804,12 +880,12 @@ class Roster:
             and self.scroll_attempts > 0
             and self.unreadable_count == 0
             and self.card_structure_failures == 0
-            and self.unassigned_action_count == 0
+            and self.blocking_unassigned_action_count == 0
             and not self.scroll_limit_reached
             and not self.scroll_surface_lost
             and not self.scroll_surface_unconfirmed
             and not self.day_refresh_blocked
-            and all(failure.recovered for failure in self.split_failures)
+            and not self.blocking_split_failures
         )
 
     @property
@@ -823,7 +899,7 @@ class Roster:
             or self.surface_variant is Surface.ROWS_ABSENT
             or self.unreadable_count > 0
             or self.card_structure_failures > 0
-            or self.unassigned_action_count > 0
+            or self.blocking_unassigned_action_count > 0
             or self.scroll_limit_reached
             or self.scroll_surface_lost
             or self.scroll_surface_unconfirmed
@@ -831,7 +907,7 @@ class Roster:
             or bool(self.unread_families)
             or self.inline_summary
             or self.day_refresh_blocked
-            or any(not failure.recovered for failure in self.split_failures)
+            or bool(self.blocking_split_failures)
         )
 
     @property
@@ -845,11 +921,13 @@ class Roster:
         problems: list[str] = []
         if self.surface_variant is Surface.ROWS_ABSENT and not self.entries:
             problems.append('the coin page rendered but named no task row')
-        if self.unassigned_action_count:
+        if self.blocking_unassigned_action_count:
             button_count = f'{self.visible_action_count} visible GO button(s)'
             if self.scroll_attempts:
                 button_count = f'{self.visible_action_count} GO button(s) across {self.scroll_attempts + 1} frame(s)'
-            problems.append(f'{button_count} but {self.unassigned_action_count} task action(s) were not enumerated')
+            problems.append(
+                f'{button_count} but {self.blocking_unassigned_action_count} task action(s) were not enumerated'
+            )
         if self.unreadable_count:
             problems.append(f'{self.unreadable_count} task row(s) had no readable title and were not counted')
         if self.card_structure_failures:
@@ -859,14 +937,15 @@ class Roster:
                 else f'{self.card_structure_failures} task title(s)'
             )
             problems.append(f'{subject} had no readable card structure and were not counted')
-        unrecovered = sum(not failure.recovered for failure in self.split_failures)
+        unrecovered = len(self.blocking_split_failures)
         if unrecovered:
             problems.append(f'{unrecovered} known task title(s) could not be split from another row')
         for failure in self.split_failures:
             if failure.attributed_to is not None:
+                status = '' if failure.attribution is None else f' ({failure.attribution})'
                 problems.append(
                     f"{failure.title!r}'s shared action was found on the "
-                    f'{failure.attributed_to!r} row and withheld from dispatch'
+                    f'{failure.attributed_to!r} row and withheld from dispatch{status}'
                 )
         if self.scroll_limit_reached:
             problems.append(
@@ -925,6 +1004,7 @@ class Roster:
             'nothing_available': self.nothing_available,
             'visible_action_count': self.visible_action_count,
             'unassigned_action_count': self.unassigned_action_count,
+            'blocking_unassigned_action_count': self.blocking_unassigned_action_count,
             'scroll_count': self.scroll_count,
             'scroll_attempts': self.scroll_attempts,
             'scroll_limit_reached': self.scroll_limit_reached,
@@ -1170,6 +1250,7 @@ class RosterObservation:
             record['roster_diagnostics'] = {
                 'visible_action_count': self.roster.visible_action_count,
                 'unassigned_action_count': self.roster.unassigned_action_count,
+                'blocking_unassigned_action_count': self.roster.blocking_unassigned_action_count,
                 'scroll_count': self.roster.scroll_count,
                 'scroll_attempts': self.roster.scroll_attempts,
                 'scroll_limit_reached': self.roster.scroll_limit_reached,
@@ -1641,6 +1722,7 @@ def _log_observation(
         payload['roster_diagnostics'] = {
             'visible_action_count': roster.visible_action_count,
             'unassigned_action_count': roster.unassigned_action_count,
+            'blocking_unassigned_action_count': roster.blocking_unassigned_action_count,
             'scroll_count': roster.scroll_count,
             'scroll_attempts': roster.scroll_attempts,
             'scroll_limit_reached': roster.scroll_limit_reached,
