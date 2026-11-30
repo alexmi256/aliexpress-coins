@@ -436,6 +436,11 @@ class RosterSplitFailure:
     that row's title differs from ``container_title``. It is evidence, not an
     ownership claim: the action is withheld from dispatch and still counts as
     unassigned (#185).
+
+    ``attributed_key`` is the catalogue key of that row. It is the stable
+    identity across samples: a later read may use another allowed label for the
+    same family, and the action must stay withheld there too. It is internal
+    evidence, not part of the run schema.
     """
 
     title: str
@@ -444,6 +449,7 @@ class RosterSplitFailure:
     recovered: bool
     detail: str
     attributed_to: str | None = None
+    attributed_key: str | None = field(default=None, compare=False, repr=False)
 
     def as_dict(self) -> dict[str, object]:
         """Render the failure for ``run.json`` and the roster log."""
@@ -476,7 +482,7 @@ def _attribute_split_actions(
             continue
         container = by_title.get(normalize(failure.container_title))
         if container is not None and container.action is not None:
-            enriched.append(replace(failure, attributed_to=container.title))
+            enriched.append(replace(failure, attributed_to=container.title, attributed_key=container.key))
         else:
             enriched.append(failure)
     return tuple(enriched)
@@ -491,8 +497,8 @@ def _withhold_split_actions(
     An unrecovered split leaves its title and the row it was rendered in
     ambiguous. A later merge can restore an action to that container row, which
     would make the very control the failure warned about dispatchable. The
-    action is withheld from both names until a read assigns it to the orphan
-    title itself (#185).
+    action is withheld from both names and from the catalogue family they name,
+    until a read assigns it to the orphan title itself (#185).
     """
     ambiguous = {
         normalize(title)
@@ -501,10 +507,16 @@ def _withhold_split_actions(
         for title in (failure.attributed_to, failure.container_title)
         if title is not None
     }
-    if not ambiguous:
+    ambiguous_keys = {
+        failure.attributed_key for failure in failures if not failure.recovered and failure.attributed_key is not None
+    }
+    if not ambiguous and not ambiguous_keys:
         return tuple(entries)
     return tuple(
-        replace(entry, action=None) if entry.action is not None and normalize(entry.title) in ambiguous else entry
+        replace(entry, action=None)
+        if entry.action is not None
+        and (normalize(entry.title) in ambiguous or (entry.key is not None and entry.key in ambiguous_keys))
+        else entry
         for entry in entries
     )
 
@@ -678,13 +690,12 @@ class Roster:
         object.__setattr__(self, 'card_structure_failures', failures)
         object.__setattr__(self, 'card_structure_titles', titles)
         object.__setattr__(self, 'card_structure_keys', keys)
-        split_failures = _attribute_split_actions(self.entries, self.split_failures)
+        split_failures = _merge_split_failures(self.split_failures)
+        split_failures = _attribute_split_actions(self.entries, split_failures)
         entries = _withhold_split_actions(self.entries, split_failures)
         object.__setattr__(self, 'entries', entries)
         object.__setattr__(self, 'split_failures', split_failures)
-        orphaned = len(
-            {(failure.title, failure.container_title) for failure in split_failures if not failure.recovered}
-        )
+        orphaned = len({_split_failure_identity(failure) for failure in split_failures if not failure.recovered})
         if orphaned > self.unassigned_action_count:
             # An unrecovered split owns an action no row can be shown to own.
             # A merged frame can otherwise restore the action elsewhere and
@@ -2221,6 +2232,7 @@ def enumerate_roster(
     seen: set[str] = set()
     assigned_actions: set[TextBox] = set()
     attributed: dict[tuple[str, str | None], str] = {}
+    attributed_keys: dict[tuple[str, str | None], str] = {}
     unreadable = 0
     card_failure_titles: list[str] = []
     card_failure_keys: list[str | None] = []
@@ -2307,28 +2319,35 @@ def enumerate_roster(
                 policy_context=policy_context,
             ),
         )
-        if entry_action is not None:
-            assigned_actions.add(entry_action)
-        elif orphan is not None and orphan[1] is not None and normalize(title) != normalize(orphan[1]):
-            # The shared action landed on a row whose title differs from the
-            # copy the failure was found in. Keep that evidence visible even
-            # though the action is withheld.
-            attributed[orphan] = title
+        if orphan is None:
+            assigned_actions.add(action)
+        else:
+            if decision.spec is not None:
+                # The family is the stable identity a later sample may rename.
+                attributed_keys[orphan] = decision.spec.key
+            if orphan[1] is not None and normalize(title) != normalize(orphan[1]):
+                # The shared action landed on a row whose title differs from the
+                # copy the failure was found in. Keep that evidence visible even
+                # though the action is withheld.
+                attributed[orphan] = title
 
-    if attributed:
-        split_failures = [
-            replace(
-                failure,
-                attributed_to=attributed[(failure.title, failure.container_title)],
-                detail=(
-                    f'{failure.detail}; the shared action was found on '
-                    f'{attributed[(failure.title, failure.container_title)]!r} and withheld from dispatch'
+    if attributed or attributed_keys:
+        enriched: list[RosterSplitFailure] = []
+        for failure in split_failures:
+            failure_identity = (failure.title, failure.container_title)
+            owner = attributed.get(failure_identity)
+            detail = failure.detail
+            if owner is not None:
+                detail = f'{failure.detail}; the shared action was found on {owner!r} and withheld from dispatch'
+            enriched.append(
+                replace(
+                    failure,
+                    attributed_to=owner,
+                    attributed_key=attributed_keys.get(failure_identity),
+                    detail=detail,
                 ),
             )
-            if (failure.title, failure.container_title) in attributed
-            else failure
-            for failure in split_failures
-        ]
+        split_failures = enriched
 
     return Roster(
         entries=tuple(entries),
@@ -2510,22 +2529,32 @@ def collect_roster(
     )
 
 
+def _split_failure_identity(failure: RosterSplitFailure) -> tuple[str, str | None]:
+    """The stable conflict identity across OCR casing and whitespace variants."""
+    container = normalize(failure.container_title) if failure.container_title is not None else None
+    return (normalize(failure.title), container)
+
+
 def _merge_split_failures(failures: Iterable[RosterSplitFailure]) -> tuple[RosterSplitFailure, ...]:
     """Union split failures by the conflict they describe, preferring a failed split.
 
-    OCR row text varies between samples of the same card, so ``row`` is not an
-    identity. An unrecovered reading outranks a recovered one for the same title
-    pair: the raw cluster may have thought a shared OCR box was repaired while
-    the action-aware split still could not assign the control (#185).
+    OCR row text and casing vary between samples of the same card, so neither is
+    an identity. An unrecovered reading outranks a recovered one for the same
+    title pair: the raw cluster may have thought a shared OCR box was repaired
+    while the action-aware split still could not assign the control (#185).
     """
     merged: dict[tuple[str, str | None], RosterSplitFailure] = {}
     for failure in failures:
-        key = (failure.title, failure.container_title)
+        key = _split_failure_identity(failure)
         existing = merged.get(key)
         if existing is None:
             merged[key] = failure
         else:
-            merged[key] = min(existing, failure, key=lambda item: (item.recovered, item.attributed_to is None))
+            merged[key] = min(
+                existing,
+                failure,
+                key=lambda item: (item.recovered, item.attributed_to is None, item.attributed_key is None),
+            )
     return tuple(merged.values())
 
 

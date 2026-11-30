@@ -128,6 +128,58 @@ def test_a_constructed_roster_cannot_re_assign_the_withheld_action() -> None:
     assert merged.unassigned_action_count == 1
 
 
+def _quiz_family_frame(*, absorbed: bool) -> Snapshot:
+    """The same ``coins_quiz`` family under two allowed surface labels."""
+    if absorbed:
+        return _snapshot(
+            _box('Earn more coins', 100, 10, 500, 40),
+            _box('Take the coins quiz', 80, 1100, 700, 1140),
+            _box('Each correct answer grants you Turn on notifications', 80, 1150, 700, 1190),
+            _box('GD', 980, 1181, 1040, 1211),
+        )
+    return _snapshot(
+        _box('Earn more coins', 100, 10, 500, 40),
+        _box('Each correct answer grants you', 80, 1100, 700, 1140),
+        _box('GD', 980, 1131, 1040, 1161),
+    )
+
+
+def test_rotation_merge_withholds_a_label_variant_of_the_same_family() -> None:
+    catalogue = load_task_catalogue(CATALOGUE_PATH)
+    bad = enumerate_roster(_quiz_family_frame(absorbed=True), catalogue)
+    good = enumerate_roster(_quiz_family_frame(absorbed=False), catalogue)
+    assert bad.entries[0].key == good.entries[0].key == 'coins_quiz'
+    assert bad.entries[0].action is None
+    assert good.entries[0].action is not None
+
+    merged_rosters = (merge_rosters(bad, good), merge_rosters(good, bad), _merge_frame_rosters((bad, good)))
+    for merged in merged_rosters:
+        assert len(merged.split_failures) == 1
+        assert merged.unassigned_action_count == 1
+        assert merged.incomplete is True
+        quiz_rows = [entry for entry in merged.entries if entry.key == 'coins_quiz']
+        assert quiz_rows
+        assert all(entry.action is None and entry.dispatchable is False for entry in quiz_rows)
+
+
+def test_casing_and_whitespace_variants_of_one_conflict_count_once() -> None:
+    catalogue = load_task_catalogue(CATALOGUE_PATH)
+    bad = enumerate_roster(_browse_surprise_frame(split=True), catalogue)
+    failure = bad.split_failures[0]
+    assert failure.container_title is not None
+    variant = replace(failure, container_title=f'  {failure.container_title.upper()}  ')
+
+    roster = replace(bad, split_failures=(failure, variant))
+    assert len(roster.split_failures) == 1
+    assert roster.unassigned_action_count == 1
+
+    left = replace(bad, split_failures=(failure,))
+    right = replace(bad, split_failures=(variant,))
+    merged = _merge_frame_rosters((left, right))
+    assert len(merged.split_failures) == 1
+    assert merged.unassigned_action_count == 1
+
+
 def test_rotation_merge_keeps_the_orphan_action_withheld_in_both_orders() -> None:
     catalogue = load_task_catalogue(CATALOGUE_PATH)
     bad = enumerate_roster(_browse_surprise_frame(split=True), catalogue)
