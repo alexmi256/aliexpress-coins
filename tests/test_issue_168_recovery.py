@@ -504,16 +504,15 @@ def test_a_reset_does_not_repress_a_row_that_is_already_claimed(
     )
     attempts: list[int] = []
     _seed_other_families(context, catalogue, roster)
-    monkeypatch.setattr(
-        engine,
-        '_observe',
-        lambda *args, **kwargs: RosterObservation(
-            sequence=1,
-            timestamp=CAPTURED_AT,
-            rows=(),
-            roster=fresh,
-        ),
-    )
+    # The row is live for the initial dispatch; the reset's fresh read is the
+    # one that shows it already claimed. Returning the claimed frame on every
+    # observation would also settle it before the first dispatch (#193), which
+    # is a different scenario.
+    observations = [
+        RosterObservation(sequence=1, timestamp=CAPTURED_AT, rows=(), roster=roster),
+        *(RosterObservation(sequence=index, timestamp=CAPTURED_AT, rows=(), roster=fresh) for index in range(2, 10)),
+    ]
+    monkeypatch.setattr(engine, '_observe', lambda *args, **kwargs: observations.pop(0))
 
     def dispatch(_context: RunContext, _controller: Controller, entry: RosterEntry) -> EngineResult:
         attempts.append(1)

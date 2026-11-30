@@ -1121,6 +1121,7 @@ def _rotation_summary(roster: dict[str, Any] | None) -> str:
     offered_unclaimed = rotation.get('offered_unclaimed_families') or []
     not_offered = rotation.get('not_offered') or []
     claimed = rotation.get('already_claimed_families') or []
+    reconciled = rotation.get('reconciled_families') or []
     if offered_unclaimed:
         detail = (
             f'{detail}; offered and unclaimed (a live GO was not dispatched): '
@@ -1140,6 +1141,13 @@ def _rotation_summary(roster: dict[str, Any] | None) -> str:
         detail = f'{detail}; {_not_offered_summary(not_offered)}'
     if claimed:
         detail = f'{detail}; already claimed today, so absent as expected: {", ".join(str(key) for key in claimed)}'
+    if reconciled:
+        count = len(reconciled)
+        noun = 'family' if count == 1 else 'families'
+        detail = (
+            f"{detail}; reconciled {count} {noun} from the sheet's claimed badges: "
+            f'{", ".join(str(key) for key in reconciled)}'
+        )
     return detail
 
 

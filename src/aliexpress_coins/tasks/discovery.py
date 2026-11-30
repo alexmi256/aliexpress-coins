@@ -712,6 +712,8 @@ class Roster:
     """The subset of absent families whose dormancy this night relied on."""
     already_claimed_families: tuple[str, ...] = ()
     """Catalogue families already completed today that no read of this night showed."""
+    reconciled_families: tuple[str, ...] = ()
+    """Families whose stored count was raised by a claimed badge on the sheet (#193)."""
     settled_families: tuple[str, ...] = ()
     """Day-state identities (keys or deny rules) that can no longer dispatch (#171)."""
     inline_summary: bool = False
@@ -751,6 +753,7 @@ class Roster:
         object.__setattr__(self, 'not_offered_families', tuple(self.not_offered_families))
         object.__setattr__(self, 'dormant_families', tuple(self.dormant_families))
         object.__setattr__(self, 'already_claimed_families', tuple(self.already_claimed_families))
+        object.__setattr__(self, 'reconciled_families', tuple(self.reconciled_families))
         object.__setattr__(self, 'settled_families', tuple(self.settled_families))
         failures, titles, keys = _reconcile_card_structure(
             self.entries,
@@ -1013,6 +1016,7 @@ class Roster:
             'unreadable_count': self.unreadable_count,
             'card_structure_failures': self.card_structure_failures,
             'card_structure_titles': list(self.card_structure_titles),
+            'reconciled_families': list(self.reconciled_families),
             'settled_families': list(self.settled_families),
             'inline_summary': self.inline_summary,
             'day_refresh': {
@@ -1048,6 +1052,7 @@ class Roster:
                 'not_offered_families': [family.key for family in self.not_offered_families],
                 'dormant_families': [family.as_dict() for family in self.dormant_families],
                 'already_claimed_families': list(self.already_claimed_families),
+                'reconciled_families': list(self.reconciled_families),
             },
             'split_failures': [failure.as_dict() for failure in self.split_failures],
             'catalogue': {

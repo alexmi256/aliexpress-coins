@@ -1197,6 +1197,7 @@ def run_once(
                 )
                 raise StateTimeout(f'{reason}; the unproved frame was not used for dispatch')
             context.state.begin_run(at=context.wall_clock())
+            reconciled: set[str] = set(_reconcile_claimed_families(roster, context.state, context.catalogue, log))
             coverage_sample_limit = _coverage_sample_limit(
                 claimable_families=_coverage_family_count(context.catalogue),
             )
@@ -1227,6 +1228,9 @@ def run_once(
                 if observation is None or observation.roster is None or observation.failed or observation.cap_reached:
                     coverage.record_failure()
                     return False
+                reconciled.update(
+                    _reconcile_claimed_families(observation.roster, context.state, context.catalogue, log),
+                )
                 union_roster = merge_rosters(union_roster, observation.roster)
                 coverage.record(observation.roster, union_roster)
                 return True
@@ -1694,6 +1698,10 @@ def run_once(
             final_roster = merge_rosters(union_roster, latest_roster) if latest_roster is not None else union_roster
             if final_roster is not None:
                 final_roster = _with_day_refresh(final_roster, day_refresh, blocked=day_refresh_blocked)
+                reconciled.update(
+                    _reconcile_claimed_families(final_roster, context.state, context.catalogue, log),
+                )
+                final_roster = _with_settled_families(final_roster, context.state, context.catalogue)
                 # The latest readable sheet decides what is offered and what was
                 # withdrawn; the union is only the dispatch candidate set. Using
                 # the union here would keep a row that a later complete sheet
@@ -1764,6 +1772,7 @@ def run_once(
                     not_offered_families=not_offered,
                     dormant_families=dormant,
                     already_claimed_families=already_claimed_families,
+                    reconciled_families=tuple(sorted(reconciled)),
                 )
             _record_unrun(
                 report,
@@ -4455,11 +4464,75 @@ def _with_settled_families(
     state: DailyStateStore,
     catalogue: TaskCatalogue,
 ) -> Roster:
-    """Reconcile a roster's card failures against the day state (#171)."""
-    settled = tuple(dict.fromkeys((*roster.settled_families, *_settled_family_keys(state, catalogue))))
+    """Reconcile a roster's card failures against the day state (#171).
+
+    A family the sheet draws as claimed is settled for today even when the store
+    write that records it fails: the night's view must still trust the device's
+    badge over its own bookkeeping (#193). The claimed identities are therefore
+    added directly, alongside the day-state identities.
+    """
+    claimed = tuple(entry.key for entry in roster.allowed_entries if entry.key is not None and entry.claimed)
+    settled = tuple(dict.fromkeys((*roster.settled_families, *claimed, *_settled_family_keys(state, catalogue))))
     if settled == roster.settled_families:
         return roster
     return replace(roster, settled_families=settled)
+
+
+def _reconcile_claimed_families(
+    roster: Roster | None,
+    state: DailyStateStore,
+    catalogue: TaskCatalogue,
+    logger: logging.Logger,
+) -> tuple[str, ...]:
+    """Trust a claimed badge on the sheet over the collector's own count (#193).
+
+    A row the app draws as already claimed is device evidence that the family is
+    done for today. The collector may have undercounted because a supervisor
+    claimed the row directly, a state file was lost, or a backup was restored.
+    Raising the stored count to the catalogue's daily bound settles the family
+    everywhere the day state is consulted, including later runs after the row
+    has disappeared. The stored count is only ever raised: a higher local count
+    still outranks a lower device reading, and a family the state marks complete
+    is never re-dispatched because the sheet stopped showing it.
+    """
+    if roster is None:
+        return ()
+    reconciled: list[str] = []
+    for entry in roster.allowed_entries:
+        spec = entry.spec
+        if not entry.claimed or spec is None or spec.category not in _EXECUTORS:
+            continue
+        count = _daily_count(state, spec.key)
+        if count is None or count >= spec.max_per_run:
+            continue
+        try:
+            updated = state.reconcile_completion(spec.key, spec.max_per_run)
+        except Exception as exc:
+            logger.warning(
+                '%s',
+                _event(
+                    'state_reconcile_failed',
+                    key=spec.key,
+                    detail=f'{type(exc).__name__}: {exc}',
+                ),
+            )
+            continue
+        if updated <= count:
+            continue
+        reconciled.append(spec.key)
+        logger.info(
+            '%s',
+            _event(
+                'family_reconciled_from_sheet',
+                key=spec.key,
+                title=entry.title,
+                previous_count=count,
+                reconciled_count=updated,
+                daily_limit=spec.max_per_run,
+                evidence='claimed badge on the sheet',
+            ),
+        )
+    return tuple(dict.fromkeys(reconciled))
 
 
 def _no_more_rounds_keys(
