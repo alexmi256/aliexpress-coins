@@ -704,7 +704,7 @@ def test_a_buy_control_on_the_lost_feed_is_withheld_and_the_feed_is_recovered(
     assert [box.text for box in find_dangerous_controls(feed, task_key='surprise_items')] == ['Buy now']
 
     guard = SafetyGuard(catalogue=catalogue)
-    world = _feed_drift_world(feed)
+    world = _immediate_feed_world(feed)
     with guard.task(SURPRISE_TITLE, key='surprise_items'):
         result = _run(
             world,
@@ -720,7 +720,8 @@ def test_a_buy_control_on_the_lost_feed_is_withheld_and_the_feed_is_recovered(
 
     assert result.outcome is SurpriseOutcome.COMPLETED
     assert result.round_records[0].counter_change == '0/3 -> 3/3'
-    assert result.product_page_retreats == 3
+    # Product A landed on the feed, so only B and C reached a detail page.
+    assert result.product_page_retreats == 2
     assert result.lost_surface_recoveries == 1
     assert guard.streak == 0
 
@@ -798,3 +799,86 @@ def test_confirming_a_grid_without_a_deferred_control_is_a_noop() -> None:
         _confirm_surprise_grid(wrapped)
 
     assert guard.failure is None
+
+
+def _scrolled_grid_with_buy_now() -> Snapshot:
+    return _snapshot(
+        _box('Product G', 90, 600, 490, 655),
+        _box('Product H', 690, 600, 1090, 655),
+        _box('C$12.99', 90, 700, 300, 750),
+        _box('C$13.99', 690, 700, 900, 750),
+        _box('Buy now', 400, 1800, 700, 1860),
+    )
+
+
+def _scrolled_return_world(scrolled: Snapshot) -> _World:
+    pending: dict[str, str] = {}
+
+    def on_tap(screen: str, label: str | None, _count: int) -> str | None:
+        if screen == 'grid0' and label == 'Product A':
+            pending['return'] = 'scrolled'
+            return 'detail'
+        return None
+
+    def on_key(screen: str, key: str, _count: int) -> str | None:
+        if screen == 'detail' and key == 'KEYCODE_BACK':
+            return pending.pop('return')
+        return None
+
+    return _World(
+        series={
+            'boost': (_boost_frame(progress='1/2'),),
+            'grid0': (_grid_frame(0),),
+            'scrolled': (scrolled,),
+            'detail': (_detail_frame(),),
+            'coins': (_coins_frame(),),
+        },
+        transitions={('boost', 'GO'): 'grid0'},
+        on_tap=on_tap,
+        on_key=on_key,
+    )
+
+
+def test_a_scrolled_return_with_unseen_cards_and_buy_now_aborts_through_the_executor(
+    catalogue: TaskCatalogue,
+    tmp_path: Path,
+) -> None:
+    from aliexpress_coins.control.popups import load_popup_corpus
+
+    guard = SafetyGuard(catalogue=catalogue)
+    world = _scrolled_return_world(_scrolled_grid_with_buy_now())
+    with guard.task(SURPRISE_TITLE, key='surprise_items'), pytest.raises(RunAborted) as raised:
+        _run(
+            world,
+            catalogue,
+            load_popup_corpus(Path('specs/popups.yaml')),
+            _state(tmp_path),
+            max_rounds=1,
+            arrival_timeout=0.2,
+            exit_timeout=0.2,
+            counter_timeout=0.1,
+            capture=guard.wrap(world.capture),
+        )
+
+    assert raised.value.code is AbortCode.DANGEROUS_CONTROL
+    assert 'Buy now' in raised.value.reason
+
+
+def test_the_task_budget_wrapper_keeps_the_safety_guard_reachable() -> None:
+    from types import SimpleNamespace
+
+    from aliexpress_coins.runner.engine import _task_budget
+    from aliexpress_coins.runner.safety import guard_of_capture
+
+    guard = SafetyGuard()
+    world = _World({'boost': (_boost_frame(),)}, {})
+    context = SimpleNamespace(
+        clock=lambda: 0.0,
+        sleep=lambda _seconds: None,
+        capture=guard.wrap(world.capture),
+    )
+
+    with _task_budget(cast(Any, context), 10.0):
+        assert guard_of_capture(context.capture) is guard
+
+    assert context.capture is not guard  # the seam is still the budget wrapper

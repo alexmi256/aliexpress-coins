@@ -1878,6 +1878,7 @@ def _run_round(
                         'no completion was recorded'
                     ),
                     reentry_detail='BACK left the grid; the shortcut/boost route re-entered it',
+                    pending_is_feed=False,
                 )
                 if lost_card and route_fired:
                     lost_surfaces += 1
@@ -2104,6 +2105,7 @@ def _recover_lost_grid(
     stop_message: str,
     unreachable_message: str,
     reentry_detail: str,
+    pending_is_feed: bool = True,
 ) -> tuple[Snapshot | None, str | None, str | None, bool]:
     """Spend one bounded measured-route re-entry after the grid is lost.
 
@@ -2111,13 +2113,18 @@ def _recover_lost_grid(
     interstitial keeps its own stop so the run can finish on the coins page,
     while a spent bound or failed route returns the report-safe sentence that
     ended the round. ``route_fired`` tells the caller whether an attempt really
-    happened, so a refused recovery is not counted as one (#187).
+    happened, so a refused recovery is not counted as one. ``pending_is_feed``
+    is false for a headerless return after BACK, where a deferred control must
+    be proved a grid rather than silently treated as feed drift (#187).
     """
     if lost_surfaces >= MAX_LOST_GRID_RECOVERIES:
         return None, None, bound_message, False
     guard = guard_of_capture(capture)
     if guard is not None:
-        guard.discard_surprise_card_control()
+        if pending_is_feed:
+            guard.discard_surprise_card_control()
+        else:
+            guard.confirm_surprise_grid()
     route_fired = navigate is not None
     recovered, stop = _reenter_grid(
         controller,
