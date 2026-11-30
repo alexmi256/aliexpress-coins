@@ -244,9 +244,10 @@ class SafetyGuard:
         """Let the surprise executor resolve safe controls on a card surface.
 
         A headerless card page can be the scrolled surprise grid or the app's
-        lost recommendation feed. The frame alone cannot prove which; the
-        executor owns the action history that can, so it may defer the safe
-        purchase captions and then confirm a grid or discard a feed (#187).
+        lost recommendation feed. The frame alone cannot prove which, so the
+        executor may defer the safe purchase captions while it tries to prove
+        the surface. An unresolved deferral expires to the grid abort rather
+        than silently dropping the control (#187).
         """
         self._resolve_surprise_card_controls = True
         self._pending_surprise_control = None
@@ -259,10 +260,6 @@ class SafetyGuard:
         self._pending_surprise_control = None
         reason, report = pending
         self._abort(AbortCode.DANGEROUS_CONTROL, reason, report)
-
-    def discard_surprise_card_control(self) -> None:
-        """Drop a deferred safe control once the frame is proved to be the lost feed."""
-        self._pending_surprise_control = None
 
     def disarm(self) -> None:
         """Stop inspecting after an abort so cleanup cannot abort a second time.
