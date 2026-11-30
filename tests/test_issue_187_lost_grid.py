@@ -90,6 +90,12 @@ def _feed_frame() -> Snapshot:
     )
 
 
+def _feed_with_buy_now() -> Snapshot:
+    """The frame-014 card feed carrying a real ``Buy now`` caption."""
+    feed = _feed_frame()
+    return _snapshot(*feed.boxes, _box('Buy now', 895, 1859, 988, 1890))
+
+
 def _product_page_without_item_counter() -> Snapshot:
     """Frame-016's shape: real sticky-bar controls but no ``Item N/n`` line."""
     return _snapshot(
@@ -100,14 +106,19 @@ def _product_page_without_item_counter() -> Snapshot:
     )
 
 
-def _feed_drift_world(feed: Snapshot) -> _World:
+def _feed_drift_world(
+    feed: Snapshot,
+    *,
+    detail: Snapshot | None = None,
+    first_return: str = 'feed',
+) -> _World:
     """Product A returns to the feed; the measured route recovers grid1."""
     pending: dict[str, str] = {}
     next_grid = {'grid0': 'grid1', 'grid1': 'grid2', 'grid2': 'grid3'}
 
     def on_tap(screen: str, label: str | None, _count: int) -> str | None:
         if screen in next_grid and label in PRODUCTS[:3]:
-            pending['return'] = 'feed' if screen == 'grid0' else next_grid[screen]
+            pending['return'] = first_return if screen == 'grid0' else next_grid[screen]
             pending['grid'] = next_grid[screen]
             return 'detail'
         if screen == 'coins' and label == 'Earn more >':
@@ -131,7 +142,7 @@ def _feed_drift_world(feed: Snapshot) -> _World:
             'grid2': (_grid_frame(2),),
             'grid3': (_grid_frame(3, mission=True),),
             'complete': (_grid_frame(3),),
-            'detail': (_detail_frame(),),
+            'detail': (detail if detail is not None else _detail_frame(),),
             'feed': (feed,),
             'coins': (_coins_frame(),),
             'boost_route': (_boost_frame(progress='1/2'),),
@@ -178,7 +189,7 @@ def test_drifting_into_the_product_feed_is_recovered_and_the_round_completes(
     assert result.lost_surface_recoveries == 1
     assert result.lost_surface_recoveries <= 2
     assert 'retreated from 3 product page(s)' in result.detail
-    assert 'recovered 1 lost grid surface(s)' in result.detail
+    assert 'spent 1 measured-route re-entry attempt(s) on a lost grid surface' in result.detail
 
     product_taps = [tap.label for tap in result.taps if tap.label in PRODUCTS]
     assert product_taps == ['Product A', 'Product B', 'Product C']
@@ -282,6 +293,8 @@ def test_a_feed_that_the_route_cannot_restore_fails_honestly(
     assert result.outcome is SurpriseOutcome.FAILED
     assert result.verification == 'grid_disappeared'
     assert 'could not re-enter it' in result.detail
+    assert 'spent 1 measured-route re-entry attempt(s) on a lost grid surface' in result.detail
+    assert 'recovered' not in result.detail
     assert result.lost_surface_recoveries == 1
     assert result.recorded is False
 
@@ -434,7 +447,7 @@ def test_the_report_distinguishes_retreats_from_dangerous_control_aborts(tmp_pat
 
 def test_the_lost_grid_recovery_bound_returns_a_sentence_not_a_tap() -> None:
     """The bound is spent before the route is fired, so no action is guessed."""
-    recovered, stop, failure = _recover_lost_grid(
+    recovered, stop, failure, route_fired = _recover_lost_grid(
         cast(Any, None),
         cast(Any, None),
         cast(Any, None),
@@ -467,6 +480,7 @@ def test_the_lost_grid_recovery_bound_returns_a_sentence_not_a_tap() -> None:
     assert recovered is None
     assert stop is None
     assert failure == 'the bound was spent'
+    assert route_fired is False
 
 
 def test_a_non_card_page_is_not_counted_as_a_lost_feed() -> None:
@@ -537,6 +551,8 @@ def test_a_lost_feed_whose_route_fails_fails_the_round_not_the_night(
     assert result.outcome is SurpriseOutcome.FAILED
     assert result.verification == 'grid_disappeared'
     assert 'could not re-enter it' in result.detail
+    assert 'spent 1 measured-route re-entry attempt(s) on a lost grid surface' in result.detail
+    assert 'recovered' not in result.detail
     assert result.lost_surface_recoveries == 1
 
 
@@ -672,3 +688,68 @@ def test_the_report_reads_retreats_from_the_normalised_engine_payload(
 
     assert report.product_page_retreats == 3
     assert report.safety == {'product_page_retreats': 3, 'dangerous_control_aborts': 0}
+
+
+def test_a_buy_control_on_the_lost_feed_is_withheld_and_the_feed_is_recovered(
+    catalogue: TaskCatalogue,
+    tmp_path: Path,
+) -> None:
+    from aliexpress_coins.control.popups import load_popup_corpus
+
+    feed = _feed_with_buy_now()
+    assert _is_lost_card_surface(feed) is True
+    assert find_dangerous_controls(feed, task_key='surprise_items') == ()
+
+    guard = SafetyGuard(catalogue=catalogue)
+    world = _feed_drift_world(feed)
+    with guard.task(SURPRISE_TITLE, key='surprise_items'):
+        result = _run(
+            world,
+            catalogue,
+            load_popup_corpus(Path('specs/popups.yaml')),
+            _state(tmp_path),
+            max_rounds=1,
+            arrival_timeout=0.2,
+            exit_timeout=0.2,
+            counter_timeout=0.1,
+            capture=guard.wrap(world.capture),
+        )
+
+    assert result.outcome is SurpriseOutcome.COMPLETED
+    assert result.round_records[0].counter_change == '0/3 -> 3/3'
+    assert result.product_page_retreats == 3
+    assert result.lost_surface_recoveries == 1
+    assert guard.streak == 0
+
+
+def test_a_product_page_without_an_item_counter_is_retreated_and_the_round_continues(
+    catalogue: TaskCatalogue,
+    tmp_path: Path,
+) -> None:
+    from aliexpress_coins.control.popups import load_popup_corpus
+
+    guard = SafetyGuard(catalogue=catalogue)
+    world = _feed_drift_world(
+        _feed_frame(),
+        detail=_product_page_without_item_counter(),
+        first_return='grid1',
+    )
+    with guard.task(SURPRISE_TITLE, key='surprise_items'):
+        result = _run(
+            world,
+            catalogue,
+            load_popup_corpus(Path('specs/popups.yaml')),
+            _state(tmp_path),
+            max_rounds=1,
+            arrival_timeout=0.2,
+            exit_timeout=0.2,
+            counter_timeout=0.1,
+            capture=guard.wrap(world.capture),
+        )
+
+    assert result.outcome is SurpriseOutcome.COMPLETED
+    assert result.round_records[0].counter_change == '0/3 -> 3/3'
+    assert result.product_page_retreats == 3
+    assert result.lost_surface_recoveries == 0
+    assert 'retreated from 3 product page(s)' in result.detail
+    assert guard.streak == 0

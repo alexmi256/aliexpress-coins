@@ -1624,7 +1624,7 @@ def _run_round(
             # counter dwell, or through the app's own navigation. Recover before
             # choosing another tile; otherwise the next "tile" is a feed
             # recommendation and its product page becomes an abort (#187).
-            recovered, stop, failure = _recover_lost_grid(
+            recovered, stop, failure, route_fired = _recover_lost_grid(
                 controller,
                 capture,
                 corpus,
@@ -1659,7 +1659,8 @@ def _run_round(
                 ),
                 reentry_detail='the app left the surprise grid; the measured route re-entered it',
             )
-            lost_surfaces += 1
+            if route_fired:
+                lost_surfaces += 1
             if failure is not None:
                 detail = failure
                 break
@@ -1839,7 +1840,7 @@ def _run_round(
                 # against the drift bound; a known task surface (the coin page or
                 # sheet) is a separate, recoverable misroute.
                 lost_card = _is_lost_card_surface(current)
-                recovered, stop, failure = _recover_lost_grid(
+                recovered, stop, failure, route_fired = _recover_lost_grid(
                     controller,
                     capture,
                     corpus,
@@ -1874,7 +1875,7 @@ def _run_round(
                     ),
                     reentry_detail='BACK left the grid; the shortcut/boost route re-entered it',
                 )
-                if lost_card:
+                if lost_card and route_fired:
                     lost_surfaces += 1
                 if failure is not None:
                     detail = failure
@@ -1910,7 +1911,7 @@ def _run_round(
         if not arrived and not scrolled_grid and not is_surprise_grid(current) and find_next_round(current) is None:
             lost_card = _is_lost_card_surface(current)
             if lost_card:
-                recovered, stop, failure = _recover_lost_grid(
+                recovered, stop, failure, route_fired = _recover_lost_grid(
                     controller,
                     capture,
                     corpus,
@@ -1945,7 +1946,8 @@ def _run_round(
                     ),
                     reentry_detail='the tap left the surprise grid; the measured route re-entered it',
                 )
-                lost_surfaces += 1
+                if route_fired:
+                    lost_surfaces += 1
                 if failure is not None:
                     detail = failure
                     break
@@ -2090,18 +2092,17 @@ def _recover_lost_grid(
     stop_message: str,
     unreachable_message: str,
     reentry_detail: str,
-) -> tuple[Snapshot | None, str | None, str | None]:
+) -> tuple[Snapshot | None, str | None, str | None, bool]:
     """Spend one bounded measured-route re-entry after the grid is lost.
 
-    Returns ``(recovered frame, stop, failure sentence)``. A reward interstitial
-    keeps its own stop so the run can finish on the coins page, while a spent
-    bound or failed route returns the report-safe sentence that ended the round.
-    The caller counts the attempt and resets the counter baseline; this helper
-    owns the bound and the failed route so the three lost-surface call sites
-    cannot drift (#187).
+    Returns ``(recovered frame, stop, failure sentence, route_fired)``. A reward
+    interstitial keeps its own stop so the run can finish on the coins page,
+    while a spent bound or failed route returns the report-safe sentence that
+    ended the round. ``route_fired`` tells the caller whether an attempt really
+    happened, so a refused recovery is not counted as one (#187).
     """
     if lost_surfaces >= MAX_LOST_GRID_RECOVERIES:
-        return None, None, bound_message
+        return None, None, bound_message, False
     recovered, stop = _reenter_grid(
         controller,
         capture,
@@ -2128,10 +2129,10 @@ def _recover_lost_grid(
         detail=reentry_detail,
     )
     if stop is not None:
-        return None, stop, stop_message
+        return None, stop, stop_message, True
     if recovered is None:
-        return None, None, unreachable_message
-    return recovered, None, None
+        return None, None, unreachable_message, True
+    return recovered, None, None, True
 
 
 def _reenter_grid(
@@ -3104,11 +3105,12 @@ def _lost_surface_count(records: Sequence[RoundRecord]) -> int:
 
 
 def _with_safety_evidence(detail: str, records: Sequence[RoundRecord]) -> str:
-    """Name retreats and lost-surface recoveries separately from an abort.
+    """Name retreats and lost-surface re-entry attempts separately from an abort.
 
     ``dangerous_control`` is a run-level abort raised by the guard; a retreat is
-    the executor's own safe return from a legitimate product page. The two must
-    not collapse into one sentence in the report (#187).
+    the executor's own safe return from a legitimate product page. A lost grid
+    may still fail after its measured route is fired, so the sentence says how
+    many attempts were spent, not how many succeeded (#187).
     """
     retreats = _retreat_count(records)
     lost = _lost_surface_count(records)
@@ -3116,7 +3118,7 @@ def _with_safety_evidence(detail: str, records: Sequence[RoundRecord]) -> str:
     if retreats:
         parts.append(f'retreated from {retreats} product page(s), leaving purchase controls untouched')
     if lost:
-        parts.append(f'recovered {lost} lost grid surface(s) through the measured route')
+        parts.append(f'spent {lost} measured-route re-entry attempt(s) on a lost grid surface')
     return detail if not parts else f'{detail}; {"; ".join(parts)}'
 
 

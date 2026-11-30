@@ -17,9 +17,12 @@ whole run:
   a task is running. A known product detail page is a legitimate task
   destination, not a task surface: its unavoidable ``Add to cart`` / ``Buy now``
   buttons are withheld from action and the executor retreats with BACK, so they
-  do not abort the night (docs/07 §product detail). A purchase control on the
-  surprise grid or the boost sheet is still a live control, and any other
-  spending or redeem control on a product page still aborts.
+  do not abort the night (docs/07 §product detail). The surprise task's lost
+  recommendation feed is the same kind of legitimate drift surface, so those two
+  measured captions are withheld there while the executor re-enters the grid. A
+  purchase control on the surprise grid or the boost sheet is still a live
+  control, and any other spending or redeem control on either destination still
+  aborts.
 * ``balance_decreased`` — a readable coin-page balance is lower than the baseline
   recorded before the first task. Coins only go up in an authorised run, so a
   decrease proves something acted outside the policy.
@@ -409,8 +412,10 @@ def find_dangerous_controls(
     caption, optionally followed by a bounded price/count/separator. A wrapped
     two-line caption is recovered from its row. The known surprise-item product
     detail page is exempt for its two purchase buttons because the task visits
-    that page deliberately and never taps them; any other dangerous control on
-    that page still aborts. With a catalogue, the labels of *denied* task rows
+    that page deliberately and never taps them; the surprise task's lost card
+    feed gets the same two-caption exemption so the executor can re-enter the
+    grid. Any other dangerous control on either surface still aborts. With a
+    catalogue, the labels of *denied* task rows
     are exempt (policy refuses those rows); a purchase label beside an allowed
     row is still a live control.
 
@@ -431,13 +436,19 @@ def _dangerous_control_matches(
 ) -> tuple[tuple[TextBox, str], ...]:
     """Live controls with the exact text span that produced each match."""
     product_detail = _is_product_detail(snapshot)
+    lost_card = _is_surprise_lost_card(snapshot, task_key)
     skip_ids = _refused_row_labels(snapshot, catalogue)
     skip_ids.update(_product_imagery_caption_ids(snapshot, task_key))
     found: list[tuple[TextBox, str]] = []
     for box, _caption, span in _control_captions(
         snapshot,
         skip_ids=skip_ids,
-        exempt=lambda caption: _is_exempt_caption(snapshot, caption, product_detail=product_detail),
+        exempt=lambda caption: _is_exempt_caption(
+            snapshot,
+            caption,
+            product_detail=product_detail,
+            lost_card=lost_card,
+        ),
     ):
         found.append((box, span))
     return tuple(found)
@@ -518,6 +529,21 @@ def _product_imagery_caption_ids(snapshot: Snapshot, task_key: str | None) -> se
     return {id(box) for box, _tile in find_imagery_captions(snapshot)}
 
 
+def _is_surprise_lost_card(snapshot: Snapshot, task_key: str | None) -> bool:
+    """Whether the surprise task is on the measured lost recommendation feed.
+
+    The feed is not a task surface, so its real purchase captions are withheld
+    and the executor re-enters the grid instead of aborting (#187). The import is
+    lazy for the same reason as the imagery pairing: the guard stays below the
+    task layer at import time, and only this executor can identify the drift.
+    """
+    if task_key != _SURPRISE_TASK_KEY:
+        return False
+    from aliexpress_coins.tasks.surprise import _is_lost_card_surface
+
+    return _is_lost_card_surface(snapshot)
+
+
 def _control_caption(text: str) -> str | None:
     """The action caption matched by the whole normalised line, if any.
 
@@ -535,11 +561,23 @@ def _control_caption(text: str) -> str | None:
     return None
 
 
-def _is_exempt_caption(snapshot: Snapshot, caption: str, *, product_detail: bool) -> bool:
-    """Apply the coin-page redeem and known product-detail exemptions."""
+def _is_exempt_caption(
+    snapshot: Snapshot,
+    caption: str,
+    *,
+    product_detail: bool,
+    lost_card: bool,
+) -> bool:
+    """Apply the coin-page redeem and known safe-destination exemptions.
+
+    A product detail page and the surprise task's lost recommendation feed are
+    legitimate destinations, not task surfaces. Only the measured purchase
+    captions are withheld there; every other spending or redeem caption remains
+    fatal (#187).
+    """
     if caption == _COIN_REDEEM_LABEL and _is_coin_page(snapshot):
         return True
-    return product_detail and caption in _PRODUCT_DETAIL_SAFE
+    return (product_detail or lost_card) and caption in _PRODUCT_DETAIL_SAFE
 
 
 def _median_text_height(snapshot: Snapshot) -> float | None:
