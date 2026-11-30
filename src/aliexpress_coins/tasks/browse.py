@@ -766,6 +766,16 @@ def find_task_row(
     """
     match = find_text(snapshot, title, min_score=DEFAULT_MIN_SCORE, min_ocr_score=DEFAULT_MIN_OCR_SCORE)
     if match is None:
+        # A wrapped title (``Check in to win Shopping`` / ``credits``) has no
+        # single OCR box carrying the full label. The catalogue subtitle alias
+        # is the same family, so it locates the card without a second lookup.
+        for pattern in subtitle_patterns:
+            if pattern == title:
+                continue
+            match = find_text(snapshot, pattern, min_score=DEFAULT_MIN_SCORE, min_ocr_score=DEFAULT_MIN_OCR_SCORE)
+            if match is not None:
+                break
+    if match is None:
         return None, None, None
     rows = list(group_rows(snapshot.boxes, snapshot.geometry))
     rows = merge_orphan_known_titles(
@@ -1085,12 +1095,12 @@ def run_browse_task(
     before_evidence = _evidence(
         frame,
         entry.title,
-        subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
+        subtitle_patterns=entry.card_patterns,
     )
     row, action, fresh_badge = find_task_row(
         frame,
         entry.surface_label,
-        subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
+        subtitle_patterns=entry.card_patterns,
     )
     progress_before = fresh_badge if fresh_badge is not None else entry.progress
 
@@ -1157,7 +1167,7 @@ def run_browse_task(
             found_row, found_action, found_badge = find_task_row(
                 candidate,
                 entry.surface_label,
-                subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
+                subtitle_patterns=entry.card_patterns,
             )
             if found_row is None or found_action is None:
                 return None
@@ -1264,14 +1274,14 @@ def run_browse_task(
                     evidence=_evidence(
                         current,
                         entry.title,
-                        subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
+                        subtitle_patterns=entry.card_patterns,
                     ),
                 )
                 break
             _, press_action, _ = find_task_row(
                 current,
                 entry.surface_label,
-                subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
+                subtitle_patterns=entry.card_patterns,
             )
             if press_action is None:
                 break
@@ -1313,7 +1323,7 @@ def run_browse_task(
                 sleep=sleep,
                 logger=log,
                 title=entry.title,
-                subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
+                subtitle_patterns=entry.card_patterns,
                 task_key=spec.key,
                 app_foreground=app_foreground,
                 record_foreground_loss=record_foreground_loss,
@@ -1383,7 +1393,7 @@ def run_browse_task(
                         evidence=_evidence(
                             loss_frame,
                             entry.title,
-                            subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
+                            subtitle_patterns=entry.card_patterns,
                         ),
                     )
 
@@ -1505,7 +1515,7 @@ def run_browse_task(
                 after=_evidence(
                     return_state.snapshot,
                     entry.title,
-                    subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
+                    subtitle_patterns=entry.card_patterns,
                 )
                 if return_state.snapshot is not None
                 else None,
@@ -1552,7 +1562,7 @@ def run_browse_task(
             entry.title,
             progress_before,
             return_state.snapshot if return_state is not None else None,
-            subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
+            subtitle_patterns=entry.card_patterns,
             templates=templates,
             route=route,
             timeout=load_timeout,

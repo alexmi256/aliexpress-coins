@@ -109,6 +109,7 @@ class AllowedTaskSpec(BaseModel):
 
     key: str
     label_patterns: tuple[str, ...] = Field(min_length=1)
+    card_subtitles: tuple[str, ...] = ()
     category: TaskCategory
     wait_seconds: float = Field(default=0.0, ge=0)
     repeatable: bool = False
@@ -124,6 +125,11 @@ class AllowedTaskSpec(BaseModel):
     @classmethod
     def _check_patterns(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         return _clean_patterns(value)
+
+    @field_validator('card_subtitles')
+    @classmethod
+    def _check_card_subtitles(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        return _clean_patterns(value) if value else ()
 
     @field_validator('category', mode='before')
     @classmethod

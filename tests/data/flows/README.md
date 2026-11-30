@@ -58,6 +58,8 @@ arbitrary screenshots anywhere else in the tree.
 | `earn_more_coins_issue_183_sheet.png` | `boost` / new header (#183) | live 2026-11-29 sheet: header `Earn more coins`, `Take the coins quiz`, `Explore sponsored items` `0/6`, `Browse surprise items` `0/2` and `Place an order on this page` `0/3`; the pale-yellow controls OCR as `OD`/`GD` on two rows and `GO` on the other two | coin balance and the coin page behind the sheet masked; task rows retained; no account data |
 | `inline_summary_issue_183.png` | `inline_summary` / new coin page (#183) | live 2026-11-29 inline page: `Coins`, `Daily coins`, `Earn more >`, `Today` / `Tomorrow` / `Day 9` / `Day 10` chips, `days streak`, and the four summary lines (`Take the coins quiz`, `Explore sponsored items` `0/6`, `Browse surprise items` `0/2`, `Place an order on this page` `0/3`) with gold reward pills and **no** row `GO` controls | coin balance, coin-credit balances and the redeem count masked; no account data |
 | `old_inline_all_claimed_issue_183.png` | `inline_summary` / old-layout limitation (#183) | reconstruction from the measured 2026-11-24 `coins_search_row.png` old inline page with its `GO` controls removed: it keeps the old `Days streak` caption and every row claimed | same account-data mask as the source frame; no account data |
+| `earn_more_coins_issue_189_sheet_top.png` | `boost` / new card layout, top (#189) | live 2026-11-30 `Earn more coins` sheet: `Search for what you love` `0/2`, `Place an order on this page` `0/3`, `Browse recently viewed items` (no badge) and the top of `Check in to win Shopping credits`, each with subtitle and `+1` | balance pill masked with a white rectangle at `(20, 280)-(400, 410)`; task rows retained; no account data |
+| `earn_more_coins_issue_189_sheet_bottom.png` | `boost` / new card layout, bottom (#189) | the same live sheet one swipe later: `Check in to win Shopping credits`, `Water to win a US $0.10 prize`, `Share coins with friends` `0/3`, each with subtitle and `+1` | same balance mask; task rows retained; no account data |
 
 `search_results_issue_142.png` is the live results surface captured on 2026-11-25 while fixing the
 search task. The measured `OPPO` category tap did not navigate or submit (its grey placeholder was
@@ -202,6 +204,16 @@ two-column recommendation feed with product titles and prices, but no surprise
 header and no `N/3` counter. It carries no account data. The image-less fixture
 is the regression input for treating that surface as a lost grid rather than
 tapping its recommendations.
+
+The two `earn_more_coins_issue_189_*.png` frames are live full-frame captures
+from 2026-11-30 between failure run `20261130T192448Z` and the #189 fix,
+captured at 19:35Z and 19:37Z with the same sheet and the same 200-coin balance
+the run recorded. They show the taller card: title, optional `0/2` badge,
+wrapped subtitle, `GO` and a `+1` marker, with `Browse recently viewed items`
+carrying no badge at all. The balance pill is masked with a white rectangle at
+`(20, 280)-(400, 410)`; the sheet header and every task row are retained, and no
+nickname, order, cart, address or notification content remains. The frames
+prove the measured layout, not that every account receives it.
 
 Three states in `specs/flows.yaml` have **no frame** and say so in the file, rather than being
 backed by a screenshot that does not exist: `coins_quiz/result`, `coins_quiz/redeem_interstitial`

@@ -25,6 +25,11 @@
 # from the title or the subtitle: "Each order grants you rewards" and "Water
 # your tree in Prize Land" are clearer deny signals than the short titles.
 #
+# `card_subtitles` is different: it is measured card copy used only to prove
+# that a title split from its `GO` and its subtitle belong to one card. It never
+# makes a row dispatchable on its own, so copy that would be ambiguous as a
+# title stays out of `label_patterns`.
+#
 # The allowed groups from issue #21 are: streak Collect, boost daily check-in,
 # quiz, sponsored items, surprise items, check-in to win credits, and
 # shortcut/widget/notification. The streak `Collect` control is deliberately not
@@ -125,13 +130,18 @@ allowed:
   - key: super_discounts
     label_patterns:
       - View Super discounts
+    card_subtitles:
+      - Check out this page for 15 seconds
     category: browse_wait
     wait_seconds: 15
     repeatable: false
     max_per_run: 1
     notes: >-
       A timed view row measured on the 2026-11-23 coin page: ~15 s wait, +1 coin,
-      no purchase step (docs/05 §5b). It sits above the mini-app shortcut strip
+      no purchase step (docs/05 §5b). `Check out this page for 15 seconds` is
+      recorded as a `card_subtitle` because the 2026-11-30 card wraps it around
+      `GO`; it proves the split title and button are one card and is not an
+      allow pattern of its own. It sits above the mini-app shortcut strip
       (Merge Boss / Play & Earn / Prize Land); those tiles are the games, not
       this row. Repeatability and the destination page's own marker are
       unresolved, so one completion per day is the conservative bound.
@@ -173,6 +183,8 @@ allowed:
   - key: recently_viewed
     label_patterns:
       - Browse recently viewed items
+    card_subtitles:
+      - Coins deal on viewed, in-cart items
     category: browse_wait
     wait_seconds: 20
     repeatable: false
@@ -186,6 +198,10 @@ allowed:
       page and the populated boost list. The 20s poll bound covers that measured
       clear without becoming a fixed sleep. Completion is proved by the row
       disappearing after a cleared chip, never by the tap or elapsed time.
+      `Coins deal on viewed, in-cart items` is recorded as a `card_subtitle`,
+      not a label pattern: on the 2026-11-30 card it wraps around `GO`, so the
+      reader needs it to prove the split title and button are one card. It is
+      not evidence that an unrelated row belongs to this family.
 
   - key: coins_shortcut_visit
     label_patterns:
