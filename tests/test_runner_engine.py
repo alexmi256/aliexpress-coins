@@ -342,14 +342,17 @@ def _all_claimed_boost_frame() -> Snapshot:
         _box('Check in to win Shopping', 247, 694, 748, 751),
         _box('credits', 247, 753, 393, 798),
         _box("Don't forget to check in today!", 248, 807, 792, 857),
+        _box('✓', 900, 710, 950, 740),
         _box('Add & start using our widget', 247, 1082, 805, 1135),
         _box('Add our widget to your', 246, 1138, 670, 1190),
         _box('homescreen to use', 249, 1195, 600, 1235),
         _box('+1', 327, 1283, 372, 1322),
+        _box('✓', 900, 1100, 950, 1130),
         _box('Turn on notifications', 249, 1467, 657, 1513),
         _box('Stay informed when rewards', 248, 1522, 773, 1571),
         _box('drop', 243, 1571, 346, 1630),
         _box('+1', 327, 1664, 375, 1706),
+        _box('✓', 900, 1480, 950, 1510),
     )
 
 

@@ -48,6 +48,8 @@ def _full_widget_frame() -> Snapshot:
         _box('Add our widget to your', 246, 1138, 670, 1190),
         _box('homescreen to use', 249, 1195, 600, 1235),
         _box('+1', 327, 1283, 372, 1322),
+        # The drawn completion marker; a missing GO alone is not a claim (#195).
+        _box('✓', 900, 1150, 950, 1180),
     )
 
 

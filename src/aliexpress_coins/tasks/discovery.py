@@ -218,6 +218,15 @@ _REWARD_WORDS = frozenset({'coin', 'coins'})
 _CHECKMARK_WORDS = frozenset({'check', 'checked'})
 """The normalised text of a drawn claimed-row check, including ``✓``/``✔``."""
 
+_CLAIMED_MARKER_WORDS = _CHECKMARK_WORDS | frozenset({'claimed', 'collected', 'completed', 'done', 'finished'})
+"""Text that is positive evidence a row is already claimed.
+
+A missing action is not evidence: a card caught mid-render has its title and
+subtitle painted but not yet its control (#195). Only a drawn completion marker,
+a completed progress badge, or two settled samples that both show no action may
+settle a family.
+"""
+
 _KNOWN_ROW_TITLES: tuple[str, ...] = (*TASK_TITLES, *MINI_APP_TITLES, STREAK_MARKER)
 """Text that names a task surface or a shortcut tile, never another row's copy.
 
@@ -253,10 +262,11 @@ class RosterEntry:
     which OCR elements belong to the row and which belong to its neighbours, so
     the dispatch gate can repeat the decision without trusting flattened copy.
 
-    ``claimed`` marks a card that was read from its title/subtitle/reward rather
-    than from an actionable control. It is a real row, but it has nothing to
-    dispatch: the app renders a filled check instead of ``GO`` once a row is
-    already claimed for the day.
+    ``claimed`` is positive evidence: a drawn completion marker or a completed
+    progress badge. A title/subtitle card whose control is merely absent is a
+    *candidate* (``claim_samples``), not a claim; a card is only promoted to
+    claimed when two settled samples show the same family with no action. That
+    keeps a mid-render row from settling a family it has not earned (#195).
     """
 
     title: str
@@ -268,6 +278,12 @@ class RosterEntry:
     authorization: DispatchAuthorization | None = None
     policy_context: TaskPolicyContext | None = None
     claimed: bool = False
+    claim_samples: int = field(default=0, compare=False, repr=False)
+    """How many settled samples read this family as a no-action card.
+
+    ``1`` is an unconfirmed candidate. A second sample confirms it, unless any
+    sample in the union carries a live dispatch target, which always wins.
+    """
 
     @property
     def allowed(self) -> bool:
@@ -418,6 +434,7 @@ class RosterEntry:
                 ),
                 'dispatchable': self.dispatchable,
                 'claimed': self.claimed,
+                'claim_samples': self.claim_samples,
                 'authorized': self.authorized,
                 'authorization': (
                     {
@@ -714,6 +731,15 @@ class Roster:
     """Catalogue families already completed today that no read of this night showed."""
     reconciled_families: tuple[str, ...] = ()
     """Families whose stored count was raised by a claimed badge on the sheet (#193)."""
+    confirmed_claims: tuple[str, ...] = ()
+    """Families whose actionless card has positive claim evidence (#195).
+
+    Evidence is a recognised drawn check in the card, or the same family read
+    without an action in two readable samples. A title and subtitle with no
+    control is a partial render, not a settlement, until one of those holds.
+    """
+    withdrawn_families: tuple[str, ...] = ()
+    """Families whose sheet settlement a later live action refuted (#195)."""
     settled_families: tuple[str, ...] = ()
     """Day-state identities (keys or deny rules) that can no longer dispatch (#171)."""
     inline_summary: bool = False
@@ -754,7 +780,19 @@ class Roster:
         object.__setattr__(self, 'dormant_families', tuple(self.dormant_families))
         object.__setattr__(self, 'already_claimed_families', tuple(self.already_claimed_families))
         object.__setattr__(self, 'reconciled_families', tuple(self.reconciled_families))
+        object.__setattr__(self, 'confirmed_claims', tuple(self.confirmed_claims))
+        object.__setattr__(self, 'withdrawn_families', tuple(self.withdrawn_families))
         object.__setattr__(self, 'settled_families', tuple(self.settled_families))
+        marker_claims = tuple(
+            entry.key
+            for entry in self.entries
+            if entry.claimed and entry.key is not None and entry.dispatch_target is None
+        )
+        object.__setattr__(
+            self,
+            'confirmed_claims',
+            tuple(dict.fromkeys((*self.confirmed_claims, *marker_claims))),
+        )
         failures, titles, keys = _reconcile_card_structure(
             self.entries,
             self.card_structure_titles,
@@ -1053,6 +1091,8 @@ class Roster:
                 'dormant_families': [family.as_dict() for family in self.dormant_families],
                 'already_claimed_families': list(self.already_claimed_families),
                 'reconciled_families': list(self.reconciled_families),
+                'confirmed_claims': list(self.confirmed_claims),
+                'withdrawn_families': list(self.withdrawn_families),
             },
             'split_failures': [failure.as_dict() for failure in self.split_failures],
             'catalogue': {
@@ -2716,9 +2756,13 @@ def merge_rosters(accumulated: Roster | None, current: Roster) -> Roster:
         identity = _entry_identity(entry)
         if identity not in entries:
             order.append(identity)
-        entries[identity] = entry
+            entries[identity] = entry
+        else:
+            entries[identity] = _merge_entries(entries[identity], entry)
     card_failures, card_titles, card_keys = _merged_card_structure((accumulated, current))
     settled = tuple(dict.fromkeys((*accumulated.settled_families, *current.settled_families)))
+    confirmed = tuple(dict.fromkeys((*accumulated.confirmed_claims, *current.confirmed_claims)))
+    withdrawn = tuple(dict.fromkeys((*accumulated.withdrawn_families, *current.withdrawn_families)))
     split_failures = _merge_split_failures((*accumulated.split_failures, *current.split_failures))
     return replace(
         current,
@@ -2730,12 +2774,55 @@ def merge_rosters(accumulated: Roster | None, current: Roster) -> Roster:
         card_structure_titles=card_titles,
         card_structure_keys=card_keys,
         settled_families=settled,
+        confirmed_claims=confirmed,
+        withdrawn_families=withdrawn,
     )
 
 
 def _entry_identity(entry: RosterEntry) -> str:
     """The cross-read key: catalogue key when known, otherwise the title."""
     return entry.key if entry.key is not None else normalize(entry.title)
+
+
+def _merge_entries(previous: RosterEntry, current: RosterEntry) -> RosterEntry:
+    """Merge two reads of one family, with a live action outranking a claim.
+
+    The sheet rotates and repaints, so a later frame is not automatically
+    stronger evidence about a control. A family any settled sample offered with
+    a dispatch target is still dispatchable; a later unpainted or claimed frame
+    may not withdraw that offer (#195). With no live action in either sample, a
+    positive claim marker survives, and two no-action card samples confirm a
+    claim that a single mid-render frame could not.
+
+    An incomplete ``N/M`` counter is contrary evidence, not a claim: a second
+    actionless read of ``0/6`` still shows work left, so it stays unvalidated
+    rather than being promoted to a false settlement.
+    """
+    previous_live = previous.dispatch_target is not None
+    current_live = current.dispatch_target is not None
+    if previous_live and not current_live:
+        return replace(previous, claimed=False, claim_samples=0)
+    if current_live:
+        return replace(current, claimed=False, claim_samples=0)
+    if previous.claimed or current.claimed:
+        return replace(current, claimed=True, claim_samples=0)
+    if _has_incomplete_progress(previous) or _has_incomplete_progress(current):
+        contrary = previous if _has_incomplete_progress(previous) else current
+        return replace(contrary, claimed=False, claim_samples=0)
+    if previous.row is current.row:
+        # The same read merged again (the pass loop folds the latest sample into
+        # the union more than once). That is not a second settled sample, so it
+        # must not promote an unconfirmed mid-render card to a claim (#195).
+        return replace(current, claimed=False, claim_samples=max(previous.claim_samples, current.claim_samples))
+    samples = previous.claim_samples + current.claim_samples
+    if samples >= 2:
+        return replace(current, claimed=True, claim_samples=0)
+    return replace(current, claimed=False, claim_samples=samples)
+
+
+def _has_incomplete_progress(entry: RosterEntry) -> bool:
+    """Whether the card's own counter says work remains."""
+    return entry.progress is not None and not entry.progress.complete
 
 
 def _roster_to_top(
@@ -2883,11 +2970,13 @@ def _merge_frame_rosters(rosters: Sequence[Roster]) -> Roster:
             if identity not in entries:
                 entries[identity] = entry
                 order.append(identity)
-            elif entries[identity].action is None and entry.action is not None:
-                entries[identity] = entry
+            else:
+                entries[identity] = _merge_entries(entries[identity], entry)
     failures = _merge_split_failures(failure for roster in rosters for failure in roster.split_failures)
     card_failures, card_titles, card_keys = _merged_card_structure(rosters)
     settled = tuple(dict.fromkeys(key for roster in rosters for key in roster.settled_families))
+    confirmed = tuple(dict.fromkeys(key for roster in rosters for key in roster.confirmed_claims))
+    withdrawn = tuple(dict.fromkeys(key for roster in rosters for key in roster.withdrawn_families))
     return Roster(
         entries=tuple(entries[identity] for identity in order),
         route=first.route,
@@ -2900,6 +2989,8 @@ def _merge_frame_rosters(rosters: Sequence[Roster]) -> Roster:
         card_structure_titles=card_titles,
         card_structure_keys=card_keys,
         settled_families=settled,
+        confirmed_claims=confirmed,
+        withdrawn_families=withdrawn,
         inline_summary=any(roster.inline_summary for roster in rosters),
     )
 
@@ -3381,6 +3472,26 @@ def _claimed_title_decision(
     return joined, None, joined_decision, joined_context
 
 
+def _has_claimed_marker(row: Row, rows: Sequence[Row]) -> bool:
+    """Whether the card itself carries positive proof it is already claimed.
+
+    A missing action is not proof. A drawn check/``Claimed`` label or a
+    completed ``N/N`` progress badge is; both belong to this card's own raw
+    cluster, never a neighbouring row (#195).
+    """
+    cards = (row, *(candidate for candidate in rows if candidate is not row))
+    for card in cards:
+        badge = find_progress_badge(card)
+        if badge is not None and badge.complete and badge.box.score >= DEFAULT_MIN_OCR_SCORE:
+            return True
+        for box in card.boxes:
+            if box.score < DEFAULT_MIN_OCR_SCORE:
+                continue
+            if normalize(box.text) in _CLAIMED_MARKER_WORDS:
+                return True
+    return False
+
+
 def _claimed_roster_entry(
     snapshot: Snapshot,
     row: Row,
@@ -3397,6 +3508,11 @@ def _claimed_roster_entry(
     #120's "a title before its control is not a row" rule intact. The title must
     also sit above that copy rather than being another row's subtitle, and the
     streak card remains the dedicated sign-in surface, never a claimed task row.
+
+    Merely lacking an action is not a claim (#195): a mid-render card paints its
+    title and subtitle before its control. The row is returned as an unclaimed
+    one-sample candidate unless it carries a drawn completion marker or a
+    completed progress badge; a second settled sample promotes the candidate.
     """
     found = _claimed_title_decision(snapshot, row, catalogue, action_labels)
     if found is None:
@@ -3425,7 +3541,8 @@ def _claimed_roster_entry(
         decision=decision,
         row=row,
         policy_context=policy_context,
-        claimed=True,
+        claimed=_has_claimed_marker(row, rows),
+        claim_samples=1,
     )
 
 

@@ -27,8 +27,9 @@ from PIL import Image
 
 from aliexpress_coins.control.popups import PopupCorpus, load_popup_corpus
 from aliexpress_coins.perception.geometry import DeviceGeometry
+from aliexpress_coins.perception.layout import parse_progress_badge
 from aliexpress_coins.perception.ocr import RapidOcrEngine
-from aliexpress_coins.perception.snapshot import Snapshot
+from aliexpress_coins.perception.snapshot import Snapshot, TextBox
 from aliexpress_coins.runner import engine
 from aliexpress_coins.runner.engine import RunContext
 from aliexpress_coins.runner.errors import StateError
@@ -90,24 +91,40 @@ def _claimed_variant(frame: Snapshot, *, max_y: float) -> Snapshot:
     """Today's frame with its live controls removed, as an already-claimed card.
 
     A claimed card keeps its title, badge, subtitle and reward and loses only the
-    ``GO`` control. The bottom partial row below ``max_y`` is cut from the top
-    viewport so the claimed sheet is a clean complete read, exactly as the live
-    sheet's first screenful stops above the next card.
+    ``GO`` control. Its counter is finished too: an incomplete ``0/6`` beside no
+    control is contrary evidence, not a claim (#195). The bottom partial row
+    below ``max_y`` is cut from the top viewport so the claimed sheet is a clean
+    complete read, exactly as the live sheet's first screenful stops above the
+    next card.
     """
+
+    def completed(box: TextBox) -> TextBox:
+        badge = parse_progress_badge(box.text)
+        if badge is None:
+            return box
+        _done, total = badge
+        return replace(box, text=f'{total}/{total}')
+
     boxes = tuple(
-        box for box in frame.boxes if box.text.strip().casefold() not in _ACTION_READINGS and box.bbox[1] < max_y
+        completed(box)
+        for box in frame.boxes
+        if box.text.strip().casefold() not in _ACTION_READINGS and box.bbox[1] < max_y
     )
     return replace(frame, boxes=boxes)
 
 
 def _as_boost_roster(frame: Snapshot) -> Roster:
-    return replace(
+    first = replace(
         enumerate_roster(frame, CATALOGUE, route=DiscoveryRoute.BOOST),
         surface_variant=Surface.BOOST_PAGE,
         routes_taken=(SurfaceRoute.SHORTCUT,),
         scroll_count=1,
         scroll_attempts=1,
     )
+    # The real claimed pill has no OCR text. Two settled reads of the same
+    # frame are the positive evidence a single mid-render read lacks (#195).
+    second = enumerate_roster(frame, CATALOGUE, route=DiscoveryRoute.BOOST)
+    return replace(merge_rosters(first, second), surface_variant=Surface.BOOST_PAGE, scroll_count=1, scroll_attempts=1)
 
 
 def _today_claimed_sheet(ocr: RapidOcrEngine) -> tuple[Roster, Snapshot]:
