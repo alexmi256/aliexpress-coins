@@ -98,6 +98,27 @@ def test_a_day_whose_state_undercounts_closes_on_the_sheet_claimed_rows(
 
 
 @pytest.mark.slow
+def test_a_blacklisted_family_that_appears_claimed_is_settled_and_unblocked(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    today_sheet: Roster,
+) -> None:
+    sheet = _claimed_sheet(today_sheet)
+    context = _context_for(tmp_path, monkeypatch, sheet)
+    _seed_other_families(context, CATALOGUE, sheet, keep=set(CLAIMED))
+    context.state.blacklist_task('search_for_what_you_love', 2)
+
+    report = engine.run_once(context)
+
+    snapshot = context.state.snapshot()
+    assert snapshot.blacklist == {}
+    assert report.blacklist == {}
+    assert report.night is not None
+    assert report.night['outcome'] == 'exhausted'
+    assert snapshot.completed_night is True
+
+
+@pytest.mark.slow
 def test_a_claimable_family_absent_from_the_complete_sheet_still_keeps_the_night_open(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

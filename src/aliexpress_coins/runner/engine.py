@@ -4491,9 +4491,11 @@ def _reconcile_claimed_families(
     claimed the row directly, a state file was lost, or a backup was restored.
     Raising the stored count to the catalogue's daily bound settles the family
     everywhere the day state is consulted, including later runs after the row
-    has disappeared. The stored count is only ever raised: a higher local count
-    still outranks a lower device reading, and a family the state marks complete
-    is never re-dispatched because the sheet stopped showing it.
+    has disappeared. The target is the daily bound, not the card's ``N/M`` badge:
+    a claimed card has no action, so the family is exhausted for today even when
+    the badge reading is lower. The stored count is only ever raised: a higher
+    local count still outranks a lower device reading, and a family the state
+    marks complete is never re-dispatched because the sheet stopped showing it.
     """
     if roster is None:
         return ()

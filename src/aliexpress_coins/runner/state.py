@@ -323,9 +323,12 @@ class DailyStateStore:
 
         The sheet's claimed badge is evidence that outranks this store's own
         dispatch bookkeeping (#193): a family claimed outside the collector is
-        still done today. A target already covered by the stored count is left
-        alone, so a higher local count is never lowered by a lower device reading
-        and a family the state says is complete cannot be re-dispatched.
+        still done today. The caller supplies the bound; for a claimed row the
+        engine passes the family's daily limit rather than the badge's ``N/M``
+        reading, because a claimed card has no action left to dispatch. A target
+        already covered by the stored count is left alone, so a higher local
+        count is never lowered by a lower device reading and a family the state
+        says is complete cannot be re-dispatched.
         """
         key = _task_key(task_key)
         if isinstance(target, bool) or not isinstance(target, int) or target < 0:
