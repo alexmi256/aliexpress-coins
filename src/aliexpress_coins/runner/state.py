@@ -318,6 +318,33 @@ class DailyStateStore:
         )
         return completions[key]
 
+    def reconcile_completion(self, task_key: str, target: int) -> int:
+        """Raise ``task_key``'s count to a device-proven lower bound.
+
+        The sheet's claimed badge is evidence that outranks this store's own
+        dispatch bookkeeping (#193): a family claimed outside the collector is
+        still done today. The caller supplies the bound; for a claimed row the
+        engine passes the family's daily limit rather than the badge's ``N/M``
+        reading, because a claimed card has no action left to dispatch. A target
+        already covered by the stored count is left alone, so a higher local
+        count is never lowered by a lower device reading and a family the state
+        says is complete cannot be re-dispatched.
+        """
+        key = _task_key(task_key)
+        if isinstance(target, bool) or not isinstance(target, int) or target < 0:
+            raise StateError(f'completion target must be a non-negative integer, got {target!r}')
+        current = self._loaded()
+        existing = current.completions.get(key, 0)
+        if target <= existing:
+            return existing
+        completions = dict(current.completions)
+        completions[key] = target
+        # The device now proves the family done, so a failure streak from this
+        # collector's own attempts must not keep it on the day's blacklist.
+        blacklist = {item: value for item, value in current.blacklist.items() if item != key}
+        self._commit(replace(current, completions=completions, blacklist=blacklist))
+        return target
+
     def count(self, task_key: str) -> int:
         """How many times ``task_key`` has completed today (0 when unseen)."""
         return self._loaded().completions.get(_task_key(task_key), 0)
