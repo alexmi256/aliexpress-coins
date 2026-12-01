@@ -27,6 +27,7 @@ from aliexpress_coins.tasks.discovery import (
     RosterObservation,
     _is_other_family_title,
     enumerate_roster,
+    merge_rosters,
 )
 from tests.test_tasks_discovery import CAPTURED_AT, _box, _load, _snapshot
 
@@ -74,6 +75,9 @@ def test_the_recorded_claimed_card_parses_into_a_row(
     assert 'items' in frame_text
 
     roster = enumerate_roster(frame, catalogue, route=DiscoveryRoute.BOOST)
+    # The mint-green check pill is not OCR text; the recorded card is confirmed
+    # by a second settled read rather than by its absent control (#195).
+    roster = merge_rosters(roster, enumerate_roster(frame, catalogue, route=DiscoveryRoute.BOOST))
 
     entry = next(candidate for candidate in roster.entries if candidate.key == 'recently_viewed')
     assert entry.title == REVIEWED

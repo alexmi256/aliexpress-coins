@@ -72,6 +72,7 @@ from aliexpress_coins.tasks.discovery import (
     enumerate_roster,
     is_boost_page,
     is_empty_boost,
+    merge_rosters,
     observe_roster,
     open_boost_list,
     read_roster_log,
@@ -880,6 +881,9 @@ def test_an_all_claimed_boost_sheet_reads_every_card_as_a_non_dispatchable_row(
     assert 'Turn on notifications' in frame_text
 
     roster = enumerate_roster(frame, catalogue, route=DiscoveryRoute.BOOST)
+    # A claimed card with no OCR-readable glyph needs two settled samples to
+    # confirm what a single frame could also have caught mid-render (#195).
+    roster = merge_rosters(roster, enumerate_roster(frame, catalogue, route=DiscoveryRoute.BOOST))
 
     assert roster.titles == (
         'Check in to win Shopping credits',

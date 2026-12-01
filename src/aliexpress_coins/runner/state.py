@@ -237,6 +237,10 @@ class DailyStateStore:
         self._logger = logger if logger is not None else logging.getLogger(LOGGER_NAME)
         self._day: date | None = None
         self._state: DailySnapshot | None = None
+        self._sheet_reconciled: dict[str, int] = {}
+        """Counts raised by the sheet this process saw, with the count before."""
+        self._sheet_reconciled_blacklist: dict[str, int | None] = {}
+        """Blacklist attempts the sheet's raise cleared, so a withdrawal can restore them."""
         try:
             self.state_dir.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
@@ -316,6 +320,10 @@ class DailyStateStore:
                 blacklist=blacklist,
             ),
         )
+        # A failed write leaves the old settlement provenance in force, so a
+        # later live action can still correct the stored sheet raise (#195).
+        self._sheet_reconciled.pop(key, None)
+        self._sheet_reconciled_blacklist.pop(key, None)
         return completions[key]
 
     def reconcile_completion(self, task_key: str, target: int) -> int:
@@ -328,7 +336,8 @@ class DailyStateStore:
         reading, because a claimed card has no action left to dispatch. A target
         already covered by the stored count is left alone, so a higher local
         count is never lowered by a lower device reading and a family the state
-        says is complete cannot be re-dispatched.
+        says is complete cannot be re-dispatched. The raise is remembered so a
+        live action that refutes it in the same process can withdraw it (#195).
         """
         key = _task_key(task_key)
         if isinstance(target, bool) or not isinstance(target, int) or target < 0:
@@ -343,7 +352,55 @@ class DailyStateStore:
         # collector's own attempts must not keep it on the day's blacklist.
         blacklist = {item: value for item, value in current.blacklist.items() if item != key}
         self._commit(replace(current, completions=completions, blacklist=blacklist))
+        self._sheet_reconciled.setdefault(key, existing)
+        self._sheet_reconciled_blacklist.setdefault(key, current.blacklist.get(key))
         return target
+
+    def withdraw_reconciled_completion(self, task_key: str) -> int:
+        """Undo one count this process raised from a sheet settlement.
+
+        A claimed card is not stronger than a later live ``GO`` for the same
+        family: the control is device evidence of claimable work, so a
+        settlement it refutes is withdrawn before the run classifies the day
+        (#195). Only a raise made by :meth:`reconcile_completion` in this
+        process is reversible; an ordinary recorded completion is never
+        lowered. Returns the stored count after the correction.
+        """
+        key = _task_key(task_key)
+        current = self._loaded()
+        existing = current.completions.get(key, 0)
+        original = self._sheet_reconciled.get(key)
+        if original is None:
+            return existing
+        target = min(original, existing)
+        completions = dict(current.completions)
+        if target <= 0:
+            completions.pop(key, None)
+        else:
+            completions[key] = target
+        blacklist = dict(current.blacklist)
+        previous_attempts = self._sheet_reconciled_blacklist.get(key)
+        if previous_attempts is not None:
+            blacklist[key] = previous_attempts
+        if completions == dict(current.completions) and blacklist == dict(current.blacklist):
+            self._sheet_reconciled.pop(key, None)
+            self._sheet_reconciled_blacklist.pop(key, None)
+            return existing
+        self._commit(replace(current, completions=completions, blacklist=blacklist))
+        # Keep the provenance until the write succeeds: a failed correction must
+        # leave the stored raise undoable by the next live sample (#195).
+        self._sheet_reconciled.pop(key, None)
+        self._sheet_reconciled_blacklist.pop(key, None)
+        return target
+
+    def is_sheet_settlement(self, task_key: str) -> bool:
+        """Whether this process raised ``task_key`` from a claimed-sheet read.
+
+        The provenance lets the report tell a count the collector recorded from
+        one the sheet supplied. A live action refutes the latter, even when the
+        stored count already reads at the daily limit (#195).
+        """
+        return _task_key(task_key) in self._sheet_reconciled
 
     def count(self, task_key: str) -> int:
         """How many times ``task_key`` has completed today (0 when unseen)."""
@@ -521,6 +578,8 @@ class DailyStateStore:
         """
         self._day = None
         self._state = None
+        self._sheet_reconciled.clear()
+        self._sheet_reconciled_blacklist.clear()
 
     def _path_for(self, day: date) -> Path:
         return self.state_dir / f'daily-{day.isoformat()}.json'
@@ -529,6 +588,9 @@ class DailyStateStore:
         day = self._clock().date()
         state = self._state
         if self._day != day or state is None:
+            if self._day != day:
+                self._sheet_reconciled.clear()
+                self._sheet_reconciled_blacklist.clear()
             state = self._load(day)
             self._state = state
             self._day = day

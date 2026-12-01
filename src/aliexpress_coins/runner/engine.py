@@ -1197,7 +1197,9 @@ def run_once(
                 )
                 raise StateTimeout(f'{reason}; the unproved frame was not used for dispatch')
             context.state.begin_run(at=context.wall_clock())
-            reconciled: set[str] = set(_reconcile_claimed_families(roster, context.state, context.catalogue, log))
+            reconciled: set[str] = set()
+            live_action_keys: set[str] = set()
+            withdrawn_keys: set[str] = set()
             coverage_sample_limit = _coverage_sample_limit(
                 claimable_families=_coverage_family_count(context.catalogue),
             )
@@ -1221,6 +1223,33 @@ def run_once(
             coverage.record(roster, roster)
             last_observation: RosterObservation | None = None
 
+            def reconcile_pass(candidate: Roster | None, *, sample: int | None = None) -> None:
+                """Reconcile one sample, keeping live actions ahead of claims."""
+                live_action_keys.update(_live_action_keys(candidate))
+                settlements_before = {key for key in live_action_keys if context.state.is_sheet_settlement(key)}
+                reconciled.update(
+                    _reconcile_claimed_families(
+                        candidate,
+                        context.state,
+                        context.catalogue,
+                        log,
+                        live_keys=live_action_keys,
+                        sample=sample,
+                    ),
+                )
+                withdrawn_keys.update(key for key in settlements_before if not context.state.is_sheet_settlement(key))
+                withdrawn_keys.update(
+                    _withdraw_refuted_settlements(
+                        reconciled,
+                        live_action_keys,
+                        context.state,
+                        log,
+                        sample=sample,
+                    ),
+                )
+
+            reconcile_pass(roster)
+
             def absorb(observation: RosterObservation | None) -> bool:
                 """Fold one readable observation into the night's union of rows."""
                 nonlocal union_roster, last_observation
@@ -1228,9 +1257,7 @@ def run_once(
                 if observation is None or observation.roster is None or observation.failed or observation.cap_reached:
                     coverage.record_failure()
                     return False
-                reconciled.update(
-                    _reconcile_claimed_families(observation.roster, context.state, context.catalogue, log),
-                )
+                reconcile_pass(observation.roster, sample=observation.sequence)
                 union_roster = merge_rosters(union_roster, observation.roster)
                 coverage.record(observation.roster, union_roster)
                 return True
@@ -1698,8 +1725,9 @@ def run_once(
             final_roster = merge_rosters(union_roster, latest_roster) if latest_roster is not None else union_roster
             if final_roster is not None:
                 final_roster = _with_day_refresh(final_roster, day_refresh, blocked=day_refresh_blocked)
-                reconciled.update(
-                    _reconcile_claimed_families(final_roster, context.state, context.catalogue, log),
+                reconcile_pass(
+                    final_roster,
+                    sample=last_observation.sequence if last_observation is not None else None,
                 )
                 final_roster = _with_settled_families(final_roster, context.state, context.catalogue)
                 # The latest readable sheet decides what is offered and what was
@@ -1733,6 +1761,7 @@ def run_once(
                     context.catalogue,
                     context.state,
                     blacklist,
+                    live_keys=live_action_keys.difference(no_more_rounds),
                 )
                 unread_families, already_claimed_families, not_offered, dormant = _family_rotation(
                     final_roster,
@@ -1747,6 +1776,7 @@ def run_once(
                     probed=probed,
                     trustworthy=read_trustworthy,
                     no_more_rounds=no_more_rounds,
+                    live_action_keys=live_action_keys,
                     logger=log,
                 )
                 final_roster = replace(
@@ -1773,6 +1803,7 @@ def run_once(
                     dormant_families=dormant,
                     already_claimed_families=already_claimed_families,
                     reconciled_families=tuple(sorted(reconciled)),
+                    withdrawn_families=tuple(sorted(withdrawn_keys)),
                 )
             _record_unrun(
                 report,
@@ -4471,11 +4502,24 @@ def _with_settled_families(
     badge over its own bookkeeping (#193). The claimed identities are therefore
     added directly, alongside the day-state identities.
     """
-    claimed = tuple(entry.key for entry in roster.allowed_entries if entry.key is not None and entry.claimed)
+    claimed = tuple(
+        entry.key
+        for entry in roster.allowed_entries
+        if entry.key is not None and entry.claimed and entry.key in roster.confirmed_claims
+    )
     settled = tuple(dict.fromkeys((*roster.settled_families, *claimed, *_settled_family_keys(state, catalogue))))
     if settled == roster.settled_families:
         return roster
     return replace(roster, settled_families=settled)
+
+
+def _live_action_keys(roster: Roster | None) -> set[str]:
+    """Families a sample offered with a live dispatch target (#195)."""
+    if roster is None:
+        return set()
+    return {
+        entry.key for entry in roster.allowed_entries if entry.key is not None and entry.dispatch_target is not None
+    }
 
 
 def _reconcile_claimed_families(
@@ -4483,6 +4527,9 @@ def _reconcile_claimed_families(
     state: DailyStateStore,
     catalogue: TaskCatalogue,
     logger: logging.Logger,
+    *,
+    live_keys: Collection[str] = (),
+    sample: int | None = None,
 ) -> tuple[str, ...]:
     """Trust a claimed badge on the sheet over the collector's own count (#193).
 
@@ -4493,16 +4540,53 @@ def _reconcile_claimed_families(
     everywhere the day state is consulted, including later runs after the row
     has disappeared. The target is the daily bound, not the card's ``N/M`` badge:
     a claimed card has no action, so the family is exhausted for today even when
-    the badge reading is lower. The stored count is only ever raised: a higher
-    local count still outranks a lower device reading, and a family the state
-    marks complete is never re-dispatched because the sheet stopped showing it.
+    the badge reading is lower. The stored count is only ever raised by this
+    path: a higher local count still outranks a lower device reading, and a
+    family the state marks complete is never re-dispatched because the sheet
+    stopped showing it.
+
+    A live action outranks a settlement (#195). ``live_keys`` is every family any
+    settled sample of this pass offered with a dispatch target; a mid-render card
+    read as claimed in one sample therefore cannot raise a family that a later
+    (or earlier) sample proved claimable. A raise this process already made from
+    the sheet is withdrawn when a live action refutes it, before anything else
+    reads the count.
     """
     if roster is None:
         return ()
+    live = set(live_keys)
+    live.update(_live_action_keys(roster))
+    is_settlement = getattr(state, 'is_sheet_settlement', None)
+    if is_settlement is not None:
+        for key in sorted(live):
+            if not is_settlement(key):
+                continue
+            try:
+                restored = state.withdraw_reconciled_completion(key)
+            except Exception as exc:
+                logger.warning(
+                    '%s',
+                    _event(
+                        'state_settlement_withdraw_failed',
+                        key=key,
+                        detail=f'{type(exc).__name__}: {exc}',
+                    ),
+                )
+                continue
+            logger.warning(
+                '%s',
+                _event(
+                    'family_settlement_withdrawn',
+                    key=key,
+                    restored_count=restored,
+                    sample=sample,
+                    evidence='a live action in a settled sample refuted the claimed card',
+                ),
+            )
     reconciled: list[str] = []
     for entry in roster.allowed_entries:
         spec = entry.spec
-        if not entry.claimed or spec is None or spec.category not in _EXECUTORS:
+        if not entry.claimed or spec is None or spec.category not in _EXECUTORS or spec.key in live:
             continue
         count = _daily_count(state, spec.key)
         if count is None or count >= spec.max_per_run:
@@ -4535,6 +4619,58 @@ def _reconcile_claimed_families(
             ),
         )
     return tuple(dict.fromkeys(reconciled))
+
+
+def _withdraw_refuted_settlements(
+    reconciled: set[str],
+    live_keys: Collection[str],
+    state: DailyStateStore,
+    logger: logging.Logger,
+    *,
+    sample: int | None = None,
+) -> tuple[str, ...]:
+    """Correct a sheet settlement that a live action in this pass refuted (#195).
+
+    The count is only raised by :func:`_reconcile_claimed_families`, so this
+    undoes exactly that raise and reports the refuting sample by name. A family
+    that actually recorded a completion is no longer a sheet settlement and is
+    left alone.
+    """
+    withdrawn: list[str] = []
+    is_settlement = getattr(state, 'is_sheet_settlement', None)
+    for key in sorted(reconciled & set(live_keys)):
+        if is_settlement is not None and not is_settlement(key):
+            # Already corrected by the reconcile call (or replaced by a real
+            # completion); it is no longer a settlement to withdraw.
+            reconciled.discard(key)
+            continue
+        try:
+            restored = state.withdraw_reconciled_completion(key)
+        except AttributeError:  # pragma: no cover - custom test double without the correction
+            continue
+        except Exception as exc:
+            logger.warning(
+                '%s',
+                _event(
+                    'state_settlement_withdraw_failed',
+                    key=key,
+                    detail=f'{type(exc).__name__}: {exc}',
+                ),
+            )
+            continue
+        reconciled.discard(key)
+        withdrawn.append(key)
+        logger.warning(
+            '%s',
+            _event(
+                'family_settlement_withdrawn',
+                key=key,
+                restored_count=restored,
+                sample=sample,
+                evidence='a live action in a later settled sample refuted the claimed card',
+            ),
+        )
+    return tuple(withdrawn)
 
 
 def _no_more_rounds_keys(
@@ -4571,6 +4707,8 @@ def _offered_unclaimed_keys(
     catalogue: TaskCatalogue,
     state: DailyStateStore,
     blacklisted: Mapping[str, int],
+    *,
+    live_keys: Collection[str] = (),
 ) -> tuple[str, ...]:
     """Claimable families the sheet still offered with a live GO (#181).
 
@@ -4578,18 +4716,30 @@ def _offered_unclaimed_keys(
     and the walk did not complete it (a budget or pass stop, a retryable
     failure, or a blacklist). It is reported separately from a family that
     stopped offering rounds and from one no read has ever shown.
+
+    ``live_keys`` carries families any settled sample of this pass offered with
+    a dispatch target. ``roster`` may be the latest sample, which can have
+    rotated to an actionless card after the live action; the merged evidence
+    still counts as an offer (#195).
+
+    A live action also refutes a count the sheet itself raised in this pass
+    (#195). That settlement is not a recorded completion, so the family stays
+    offered even while the stored count still reads at its daily limit; the
+    engine withdraws it separately for later passes.
     """
     if roster is None:
         return ()
     offered = {
         entry.key for entry in roster.allowed_entries if entry.key is not None and entry.dispatch_target is not None
     }
+    offered.update(live_keys)
     keys: list[str] = []
     for spec in catalogue.allowed:
         if spec.category not in _EXECUTORS or spec.key in blacklisted or spec.key not in offered:
             continue
         count = _daily_count(state, spec.key)
-        if count is not None and count < spec.max_per_run:
+        refuted_settlement = bool(getattr(state, 'is_sheet_settlement', lambda _key: False)(spec.key))
+        if (count is not None and count < spec.max_per_run) or refuted_settlement:
             keys.append(spec.key)
     return tuple(keys)
 
@@ -4685,6 +4835,7 @@ def _family_rotation(
     probed: Collection[str],
     trustworthy: bool,
     no_more_rounds: Collection[str] = (),
+    live_action_keys: Collection[str] = (),
     logger: logging.Logger,
 ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[FamilyEvidence, ...], tuple[FamilyEvidence, ...]]:
     """Split unseen catalogue families into unread, claimed and not offered.
@@ -4704,6 +4855,10 @@ def _family_rotation(
       family also gets one explicit extra sample on the ``retry_days`` cadence,
       so a returning row is still caught even if the ordinary samples miss it
       (#161).
+
+    A family in ``live_action_keys`` was offered with a live action somewhere in
+    this run, so it is never reported as already claimed just because a count
+    (possibly a withdrawn sheet settlement) reached its limit (#195).
 
     A read with a lost surface or unreadable rows is *not* evidence of absence:
     ``trustworthy`` is false and the stored streak is left untouched, so the bad
@@ -4725,7 +4880,11 @@ def _family_rotation(
             continue
         count = _daily_count(state, spec.key)
         if count is not None and count >= spec.max_per_run:
-            claimed.append(spec.key)
+            # A family the same run saw with a live action is not "absent and
+            # claimed": live device evidence outranks the stored settlement
+            # (#195). It is reported as offered_unclaimed instead.
+            if spec.key not in live_action_keys:
+                claimed.append(spec.key)
             # A sighting still clears stale dormancy even when the card was
             # claimed earlier in the day.
             if seen_key:

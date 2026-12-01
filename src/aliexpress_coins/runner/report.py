@@ -1122,6 +1122,7 @@ def _rotation_summary(roster: dict[str, Any] | None) -> str:
     not_offered = rotation.get('not_offered') or []
     claimed = rotation.get('already_claimed_families') or []
     reconciled = rotation.get('reconciled_families') or []
+    withdrawn = rotation.get('withdrawn_families') or []
     if offered_unclaimed:
         detail = (
             f'{detail}; offered and unclaimed (a live GO was not dispatched): '
@@ -1140,6 +1141,12 @@ def _rotation_summary(roster: dict[str, Any] | None) -> str:
     if not_offered:
         detail = f'{detail}; {_not_offered_summary(not_offered)}'
     if claimed:
+        # A family this run saw with a live GO cannot also be "already claimed
+        # today, so absent as expected"; a sheet settlement it refutes is not
+        # evidence of a completed day (#195).
+        refuted = set(offered_unclaimed)
+        claimed = [key for key in claimed if key not in refuted]
+    if claimed:
         detail = f'{detail}; already claimed today, so absent as expected: {", ".join(str(key) for key in claimed)}'
     if reconciled:
         count = len(reconciled)
@@ -1147,6 +1154,13 @@ def _rotation_summary(roster: dict[str, Any] | None) -> str:
         detail = (
             f"{detail}; reconciled {count} {noun} from the sheet's claimed badges: "
             f'{", ".join(str(key) for key in reconciled)}'
+        )
+    if withdrawn:
+        count = len(withdrawn)
+        noun = 'settlement' if count == 1 else 'settlements'
+        detail = (
+            f'{detail}; withdrew {count} sheet {noun} after a live action refuted the claimed card: '
+            f'{", ".join(str(key) for key in withdrawn)}'
         )
     return detail
 
