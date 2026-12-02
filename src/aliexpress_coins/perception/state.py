@@ -163,6 +163,23 @@ list ``Explore sponsored items`` opens, and the same frame carries a right-edge
 dwell chip.
 """
 
+_EVENT_INVITE_MARKERS: tuple[str, ...] = (
+    'sorry, this event is currently invite-only',
+    'currently invite-only',
+    'invite-only event',
+    'invite only event',
+    'keep an eye out for invites',
+)
+"""The invite-only copy on the event landing a legitimate task tap can open (#198).
+
+The page is a loaded, known destination, not a dead or unknown screen. No single
+banner name is trusted: :func:`has_invite_event_markers` also requires a title
+above the copy and exactly one primary control, because the app renames banners.
+"""
+
+_EVENT_PRIMARY_LABELS: frozenset[str] = frozenset({'play', 'play more', 'play now', 'continue'})
+"""The one primary control measured on the invite-only event landing."""
+
 _SEARCH_LANDING_MARKER = 'Discover more'
 """The category-card section on the search landing (#108).
 
@@ -402,6 +419,41 @@ def has_search_landing_markers(snapshot: Snapshot) -> bool:
     item-count line sits below that heading.
     """
     return _search_landing_marker(snapshot) is not None
+
+
+def has_invite_event_markers(snapshot: Snapshot) -> bool:
+    """Whether the frame is the invite-only event landing reached by a task tap (#198).
+
+    The recorded ``World Tour Go`` page is identified structurally, never by a
+    single banner name: invite-only copy, a readable title above that copy, and
+    exactly one primary ``Play``/``Continue`` control. The app renames banners,
+    so the header text itself is not a marker, and a row that merely repeats the
+    copy is kept out by the surface precedence in the task layer.
+    """
+    invite_boxes = tuple(
+        box
+        for box in snapshot.boxes
+        if box.score >= DEFAULT_MIN_OCR_SCORE and any(marker in normalize(box.text) for marker in _EVENT_INVITE_MARKERS)
+    )
+    if not invite_boxes:
+        return False
+    invite_top = min(box.bbox[1] for box in invite_boxes)
+    has_title = any(
+        box.score >= DEFAULT_MIN_OCR_SCORE
+        and any(character.isalpha() for character in box.text)
+        and box.bbox[3] <= invite_top
+        and box.center[1] >= snapshot.height * _SYSTEM_UI_TOP_FRACTION
+        and normalize(box.text) not in _EVENT_PRIMARY_LABELS
+        for box in snapshot.boxes
+    )
+    if not has_title:
+        return False
+    primaries = tuple(
+        box
+        for box in snapshot.boxes
+        if box.score >= DEFAULT_MIN_OCR_SCORE and normalize(box.text) in _EVENT_PRIMARY_LABELS
+    )
+    return len(primaries) == 1
 
 
 def modal_bounds(snapshot: Snapshot) -> tuple[float, float, float, float] | None:
@@ -645,6 +697,11 @@ def _page_marker(snapshot: Snapshot) -> Evidence | None:
     coin_store = _match(snapshot, _COIN_STORE_MARKER)
     if coin_store is not None:
         return Evidence('page_marker', coin_store.score, f'coin store: {coin_store.text!r}')
+
+    if has_invite_event_markers(snapshot):
+        event = _first_match(snapshot, _EVENT_INVITE_MARKERS)
+        if event is not None:
+            return Evidence('page_marker', event.score, f'invite-only event page: {event.text!r}')
 
     search_landing = _search_landing_marker(snapshot)
     if search_landing is not None:

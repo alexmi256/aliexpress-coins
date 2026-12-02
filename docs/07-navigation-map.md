@@ -63,6 +63,8 @@ flowchart TD
     boost -. 'Learn to save money' not observed in #159 .-> explain[[Destination and contract unknown ❓]]
     boost -- 'Browse recently viewed items' GO --> recent[[Recently viewed list<br/>Stack Coins, Save More! + timer chip]]
     recent -- 'dwell clears / shortcut' --> coin
+    boost -- 'Check in to win Shopping credits' GO --> event[[Invite-only event<br/>World Tour Go + Play more]]
+    event -- 'shortcut' --> coin
     boost -- 'Search for what you love' GO --> landing[[Search landing<br/>field + history + category cards]]
     landing -- 'type query + submit' --> results[[Search results<br/>product cards + prices]]
     landing -. 'category tap' .-> landing
@@ -93,6 +95,7 @@ flowchart TD
 | **search landing** | `Discover more` + category cards with item-count lines (a `Search history` section may sit above it) | the heading alone is generic feed copy; boost row shares `Search for what you love`, and history text is account data, not an identifier |
 | **search results** | the submitted query in the top field + product prices + `N sold` copy; no `Discover more` grid | a category tap does not leave the landing or submit; a coupon/coin page can share prices, so require the query or the top field copy and exclude known pages |
 | product detail | `Item 1/n` (a review link may follow on the same OCR line) or `Add to cart` + `Buy now` | BACK only; the purchase controls are withheld, and reaching this legitimate destination is not an abort (#187) |
+| invite-only event (`World Tour Go`) | invite-only copy plus a readable title above it and exactly one primary `Play more`/`Play now`/`Continue` control | task surfaces take precedence, so the boost row or coin page is never the event; a renamed banner still matches structurally, and a known event destination is not an unexpected screen (#198) |
 | product feed (lost grid) | two-column recommendation cards with prices, no surprise header and no `N/3` counter | re-enter the surprise grid through the shortcut/boost route, bounded, before tapping another tile (#187) |
 | mission overlay / coupon | `Mission Completed` over dimmed grid / `Sale coupons` + `Collect all: C$…` | — |
 | non-app clock surface | status-bar `H:MM` + weekday/day widget + no app content | a clock alone appears on every app frame; the date widget and empty content are required. Launchers with icons use the foreground-package probe |

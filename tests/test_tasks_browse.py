@@ -2242,12 +2242,13 @@ def test_run_browse_task_completes_on_a_done_label(
     )
 
     assert result.outcome is BrowseOutcome.COMPLETED
-    assert result.verification == 'action_completed'
+    assert result.verification == 'row_claimed'
+    assert result.detail == "'Explore sponsored items' reads as claimed on the sheet (the claimed marker)"
     assert result.recorded is True
 
 
 @pytest.mark.slow
-def test_run_browse_task_completes_when_the_action_is_gone(
+def test_run_browse_task_completes_when_the_row_reads_as_claimed(
     catalogue: TaskCatalogue,
     corpus: PopupCorpus,
     tmp_path: Path,
@@ -2282,7 +2283,47 @@ def test_run_browse_task_completes_when_the_action_is_gone(
     )
 
     assert result.outcome is BrowseOutcome.COMPLETED
-    assert result.verification == 'action_gone'
+    assert result.verification == 'row_claimed'
+
+
+@pytest.mark.slow
+def test_run_browse_task_does_not_accept_a_claim_marker_beside_a_live_go(
+    catalogue: TaskCatalogue,
+    corpus: PopupCorpus,
+    tmp_path: Path,
+) -> None:
+    world = _World(
+        series={
+            'boost': (_boost_frame(),),
+            'destination': (_destination(chip=None), _destination(chip=None)),
+            'coins': (_coin_frame(),),
+            'boost_after': (_boost_frame(action='GO', done_label='✓'),),
+        },
+        transitions={
+            ('boost', 'go'): 'destination',
+            ('coins', 'earn more'): 'boost_after',
+        },
+    )
+
+    result = run_browse_task(
+        _controller(world, world.frame),
+        world.capture,
+        corpus,
+        _state(tmp_path),
+        _entry(catalogue),
+        navigate=world.navigate,
+        arrival_timeout=1.0,
+        load_timeout=1.0,
+        chip_interval=0.5,
+        return_timeout=2.0,
+        return_interval=0.5,
+        clock=_SteppingClock(),
+        sleep=_SteppingClock().sleep,
+    )
+
+    assert result.outcome is BrowseOutcome.FAILED
+    assert result.verification != 'row_claimed'
+    assert result.recorded is False
 
 
 @pytest.mark.slow

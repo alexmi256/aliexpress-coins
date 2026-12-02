@@ -668,6 +668,9 @@ def _is_unexpected(snapshot: Snapshot, state: ScreenState, surface: Surface) -> 
         # The route policy owns recovery from a measured launcher/clock frame.
         # Counting it as an unexplained screen would abort before that route runs.
         return False
+    if surface is Surface.EVENT_PAGE:
+        # A known invite-only event destination is not an unknown screen (#198).
+        return False
     if state in (ScreenState.UNKNOWN, ScreenState.ERROR):
         return True
     return state is ScreenState.PAGE and surface is Surface.UNKNOWN
@@ -694,6 +697,10 @@ def _is_unexpected_inside_task(
     if surface is Surface.NON_APP:
         return False
     if surface is Surface.EMPTY_BOOST:
+        return False
+    if surface is Surface.EVENT_PAGE:
+        # An invite-only event landing is a known destination reached by the
+        # task's own tap, not an unexplained screen (#198).
         return False
     if task_key == _SEARCH_TASK_KEY and surface in (Surface.SEARCH_LANDING, Surface.SEARCH_RESULTS):
         return False
