@@ -473,11 +473,17 @@ class RosterSplitFailure:
     same family, and the action must stay withheld there too. It is internal
     evidence, not part of the run schema.
 
-    ``settled`` means the attributed row can never dispatch again today: it was
-    refused, denied, blacklisted, excluded or is already claimed. The withhold
-    is then evidence rather than unfinished work and must not keep the night
-    open (#191). The flag is recomputed by :class:`Roster` against its entries
-    and day-state identities.
+    ``settled`` means every owner the split could belong to can never dispatch
+    again today: it was refused, denied, blacklisted, excluded or is already
+    claimed. The withhold is then evidence rather than unfinished work and must
+    not keep the night open (#191, #197). The flag is recomputed by
+    :class:`Roster` against its entries and day-state identities.
+
+    ``owner_dispositions`` is the catalogue answer for the split and container
+    titles captured when the frame was read: ``(title, key, allowed)``. A
+    ``None`` key is the default deny (``unrecognised``), which is *not* a
+    refusal: an unknown owner could still be a row the app offers. It is
+    internal evidence, not part of the run schema.
     """
 
     title: str
@@ -488,6 +494,7 @@ class RosterSplitFailure:
     attributed_to: str | None = None
     attributed_key: str | None = field(default=None, compare=False, repr=False)
     settled: bool = False
+    owner_dispositions: tuple[tuple[str, str | None, bool], ...] = field(default=(), compare=False, repr=False)
 
     @property
     def attribution(self) -> Literal['settled', 'blocking'] | None:
@@ -495,6 +502,34 @@ class RosterSplitFailure:
         if self.recovered or self.attributed_to is None:
             return None
         return 'settled' if self.settled else 'blocking'
+
+    @property
+    def settlement(
+        self,
+    ) -> (
+        Literal[
+            'settled_by_attribution',
+            'settled_by_container',
+            'settled_by_title',
+            'blocking',
+        ]
+        | None
+    ):
+        """How an unrecovered withhold reads in the report.
+
+        The settled directions are kept distinct (#191, #197): a split settled
+        through its attributed row/key is not the same evidence as one settled
+        because its container or its own title is refused.
+        """
+        if self.recovered:
+            return None
+        if not self.settled:
+            return 'blocking'
+        if self.attributed_to is not None or self.attributed_key is not None:
+            return 'settled_by_attribution'
+        if self.container_title is not None:
+            return 'settled_by_container'
+        return 'settled_by_title'
 
     @property
     def blocking(self) -> bool:
@@ -512,6 +547,7 @@ class RosterSplitFailure:
             'attributed_to': self.attributed_to,
             'settled': self.settled,
             'attribution': self.attribution,
+            'settlement': self.settlement,
         }
 
 
@@ -545,14 +581,20 @@ def _settle_split_attributions(
     failures: Sequence[RosterSplitFailure],
     settled_families: Collection[str],
 ) -> tuple[RosterSplitFailure, ...]:
-    """Mark whether each attributed split sits on a row that cannot dispatch.
+    """Mark whether each split sits only on rows that cannot dispatch.
 
     A refused or denied row, a row already claimed on the sheet, and a family
     the day state has settled (blacklisted, daily limit reached, or no executor)
     can never be dispatched today. Withholding its shared action is still
-    correct, but it is evidence rather than unfinished work (#191). A row that
-    is still allowed and claimable leaves the failure blocking, because a shared
-    control on a row we might dispatch remains a real hazard.
+    correct, but it is evidence rather than unfinished work (#191).
+
+    Every owner an unrecovered split could belong to is a candidate: its split
+    title, its container title, and the attributed row when there is one. An
+    attributed row that cannot dispatch settles the split exactly as #191
+    established. When attribution cannot settle it, the split settles only if
+    *every* candidate is refused or settled (#197). A candidate the catalogue
+    allows, or one it does not recognise, could still be the row the shared
+    control belongs to, so it keeps blocking.
     """
     by_title = {normalize(entry.title): entry for entry in entries}
     by_key = {entry.key: entry for entry in entries if entry.key is not None}
@@ -567,15 +609,102 @@ def _settle_split_attributions(
             owner = by_title.get(normalize(failure.attributed_to))
         if owner is not None:
             owner_settled = (
-                owner.denied
-                or owner.claimed
+                owner.claimed
                 or (owner.key is not None and owner.key in settled)
                 or (owner.rule is not None and owner.rule in settled)
+                or (owner.denied and owner.rule is not None)
             )
         else:
             owner_settled = failure.attributed_key is not None and failure.attributed_key in settled
+        if not owner_settled:
+            owner_settled = _all_split_owners_refused(failure, by_title, by_key, settled)
         result.append(failure if failure.settled == owner_settled else replace(failure, settled=owner_settled))
     return tuple(result)
+
+
+def _all_split_owners_refused(
+    failure: RosterSplitFailure,
+    by_title: Mapping[str, RosterEntry],
+    by_key: Mapping[str, RosterEntry],
+    settled: Collection[str],
+) -> bool:
+    """Whether every owner this unrecovered split could belong to is refused.
+
+    The split title, the container title and (when present) the attributed row
+    are all candidates. An unrecognised candidate is deliberately *not*
+    refused: the policy refused it by default, but the app may still offer the
+    family under a label the catalogue has not learned yet. Treating that as
+    settled would exempt a shared control on live work.
+    """
+    dispositions = {normalize(title): (key, allowed) for title, key, allowed in failure.owner_dispositions}
+    candidates: list[tuple[str, str | None]] = [(failure.title, None)]
+    if failure.container_title is not None:
+        candidates.append((failure.container_title, None))
+    if failure.attributed_to is not None:
+        candidates.append((failure.attributed_to, failure.attributed_key))
+    return all(_split_owner_refused(title, key, by_title, by_key, dispositions, settled) for title, key in candidates)
+
+
+def _split_owner_refused(
+    title: str,
+    key_hint: str | None,
+    by_title: Mapping[str, RosterEntry],
+    by_key: Mapping[str, RosterEntry],
+    dispositions: Mapping[str, tuple[str | None, bool]],
+    settled: Collection[str],
+) -> bool:
+    """Whether one candidate owner can never dispatch again today."""
+    disposition = dispositions.get(normalize(title))
+    candidate_key = key_hint
+    if candidate_key is None and disposition is not None:
+        candidate_key = disposition[0]
+    owner = by_title.get(normalize(title))
+    if owner is None and candidate_key is not None:
+        owner = by_key.get(candidate_key)
+    if owner is not None:
+        return bool(
+            owner.claimed
+            or (owner.key is not None and owner.key in settled)
+            or (owner.rule is not None and owner.rule in settled)
+            or (owner.denied and owner.rule is not None)
+        )
+    if candidate_key is not None and candidate_key in settled:
+        return True
+    if disposition is None:
+        return False
+    _, allowed = disposition
+    if allowed:
+        return False
+    # A deny rule refuses the family; a default deny (no key) is unknown.
+    return candidate_key is not None
+
+
+def _record_split_owner_dispositions(
+    catalogue: TaskCatalogue,
+    failures: Sequence[RosterSplitFailure],
+) -> tuple[RosterSplitFailure, ...]:
+    """Attach each split's catalogue answer for its candidate titles (#197).
+
+    ``Roster`` settles a split against its merged entries and day state, but it
+    does not carry the catalogue. Recording the candidate answers at read time
+    keeps that settlement available after a merge and lets an unknown title stay
+    distinguishable from a refused one.
+    """
+    enriched: list[RosterSplitFailure] = []
+    for failure in failures:
+        if failure.recovered:
+            enriched.append(failure)
+            continue
+        titles = [failure.title]
+        for title in (failure.container_title, failure.attributed_to):
+            if title is not None and all(normalize(title) != normalize(seen) for seen in titles):
+                titles.append(title)
+        dispositions: list[tuple[str, str | None, bool]] = []
+        for title in titles:
+            decision = catalogue.decide(title)
+            dispositions.append((title, decision.rule, decision.allowed))
+        enriched.append(replace(failure, owner_dispositions=tuple(dispositions)))
+    return tuple(enriched)
 
 
 def _withhold_split_actions(
@@ -989,6 +1118,25 @@ class Roster:
                     f"{failure.title!r}'s shared action was found on the "
                     f'{failure.attributed_to!r} row and withheld from dispatch{status}'
                 )
+            elif failure.settlement == 'settled_by_attribution':
+                problems.append(
+                    f"{failure.title!r}'s shared action was withheld for the settled family "
+                    f'{failure.attributed_key!r} (settled)'
+                )
+            elif not failure.recovered:
+                owner = failure.container_title or failure.title
+                if failure.settlement == 'settled_by_container':
+                    problems.append(
+                        f"{failure.title!r}'s shared action was withheld on a refused container (settled): {owner!r}"
+                    )
+                elif failure.settlement == 'settled_by_title':
+                    problems.append(
+                        f"{failure.title!r}'s shared action was withheld on a refused title (settled): {owner!r}"
+                    )
+                else:
+                    problems.append(
+                        f"{failure.title!r}'s shared action was withheld on an allowed row (blocking): {owner!r}"
+                    )
         if self.scroll_limit_reached:
             problems.append(
                 f'the boost list was still changing after {self.scroll_count} revealing scroll(s); '
@@ -2506,6 +2654,8 @@ def enumerate_roster(
             )
         split_failures = enriched
 
+    recorded_failures = _record_split_owner_dispositions(catalogue, split_failures)
+
     return Roster(
         entries=tuple(entries),
         route=route,
@@ -2513,7 +2663,7 @@ def enumerate_roster(
         default_deny_reason=catalogue.default_deny_reason,
         visible_action_count=visible_action_count,
         unassigned_action_count=max(len(orphan_actions), visible_action_count - len(assigned_actions)),
-        split_failures=tuple(split_failures),
+        split_failures=recorded_failures,
         unreadable_count=unreadable,
         card_structure_failures=len(card_failure_titles),
         card_structure_titles=tuple(card_failure_titles),
