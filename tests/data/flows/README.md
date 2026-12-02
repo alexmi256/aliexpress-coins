@@ -60,6 +60,18 @@ arbitrary screenshots anywhere else in the tree.
 | `old_inline_all_claimed_issue_183.png` | `inline_summary` / old-layout limitation (#183) | reconstruction from the measured 2026-11-24 `coins_search_row.png` old inline page with its `GO` controls removed: it keeps the old `Days streak` caption and every row claimed | same account-data mask as the source frame; no account data |
 | `earn_more_coins_issue_189_sheet_top.png` | `boost` / new card layout, top (#189) | live 2026-11-30 `Earn more coins` sheet: `Search for what you love` `0/2`, `Place an order on this page` `0/3`, `Browse recently viewed items` (no badge) and the top of `Check in to win Shopping credits`, each with subtitle and `+1` | balance pill masked with a white rectangle at `(20, 280)-(400, 410)`; task rows retained; no account data |
 | `earn_more_coins_issue_189_sheet_bottom.png` | `boost` / new card layout, bottom (#189) | the same live sheet one swipe later: `Check in to win Shopping credits`, `Water to win a US $0.10 prize`, `Share coins with friends` `0/3`, each with subtitle and `+1` | same balance mask; task rows retained; no account data |
+| `invite_only_event_issue_198.png` | `shopping_credits_checkin` / destination (#198) | the recorded `World Tour Go` invite-only event landing the check-in `GO` opened: `For big prizes check in daily!`, `Sorry, this event is currently invite-only.`, `Keep an eye out for invites!` and one `Play more` control | no account data; the page carries no balance, nickname, order, cart or notification content |
+| `shopping_credits_checkin_issue_198_claimed.png` | `shopping_credits_checkin` / claimed row on the sheet (#198) | the post-attempt `Earn more coins` sheet with `Check in to win Shopping credits` drawn as a pale-green claimed pill with a green check, beside the also-claimed recently-viewed and shortcut rows | white rectangle `(20, 280)-(400, 410)` masks the coin balance and its icon; task rows retained; no account data |
+
+`invite_only_event_issue_198.png` and `shopping_credits_checkin_issue_198_claimed.png` are the two
+recorded frames from the 2026-12-02 recurrence of issue #198. The first is `frame-002.jpg` from the
+same run's failed attempt (`20261202T100653Z`, capture 10:17:44Z); the second is the
+`sheet_s2.png` viewport from the 05:37 EST manual enumeration. The run's own reader then recorded
+`task_skipped key=shopping_credits_checkin reason=already claimed` at 10:18:46Z, and observation 9
+shows the row `action:null, claimed:true`. The invite page's classification is structural (invite-only
+copy + a title above it + exactly one primary `Play more` control), not a banner-string match.
+Provenance, source/fixture SHA-256, masking rectangle and the observer rows are in
+[`world_tour_go_issue_198_observation.json`](world_tour_go_issue_198_observation.json).
 
 `search_results_issue_142.png` is the live results surface captured on 2026-11-25 while fixing the
 search task. The measured `OPPO` category tap did not navigate or submit (its grey placeholder was

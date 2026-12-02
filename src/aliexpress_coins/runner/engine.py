@@ -1611,6 +1611,24 @@ def run_once(
                         payload={**result.payload, 'recovery': retry_record.as_dict()},
                     )
                 _record_dismissals(report, result.as_dict())
+                if result.completed and result.verification == 'row_claimed':
+                    # The same family was proved done by its claimed row on the
+                    # sheet. Name that device evidence in the night report, and
+                    # keep it as a reconciled family even though the completion
+                    # was written by the attempt that earned it.
+                    reconciled.add(spec.key)
+                    count = _daily_count(context.state, spec.key)
+                    log.info(
+                        '%s',
+                        _event(
+                            'family_reconciled_from_sheet',
+                            key=spec.key,
+                            title=entry.title,
+                            reconciled_count=count,
+                            daily_limit=spec.max_per_run,
+                            evidence=result.detail,
+                        ),
+                    )
                 report.finish_task(
                     task_index,
                     outcome=result.outcome,

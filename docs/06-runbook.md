@@ -309,7 +309,9 @@ Read it like this:
 
 - **`surface`** is the screen the planner understood: `rows_present`, `rows_absent`, `inline_summary`,
   `boost_page`, `redeem_interstitial`, `empty_boost`, `coin_store`, `surprise_grid`, `search_landing`,
-  `search_results`, `product_detail`, `non_app`, or `unknown`. `unknown`, `non_app`, `empty_boost`, a redeem interstitial, or a
+  `search_results`, `product_detail`, `event_page`, `non_app`, or `unknown`. `event_page` is a known
+  invite-only game/event destination (the measured `World Tour Go` page) reached by a task tap: it is
+  a destination to return from, not an unexpected screen. `unknown`, `non_app`, `empty_boost`, a redeem interstitial, or a
   `rows_absent` with no readable task row is an unreadable report, not a plan. `inline_summary` is the
   2026-11-29 four-row `Daily coins` page: it is an entry point, not a dispatch source, so it is
   reported as unreadable rather than planned (#183). `non_app` is the

@@ -97,6 +97,7 @@ from aliexpress_coins.tasks.discovery import (
     RosterEntry,
     merge_orphan_known_titles,
     open_boost_list,
+    row_has_claimed_marker,
 )
 from aliexpress_coins.tasks.dispatch import authorization_of
 from aliexpress_coins.tasks.errors import TaskError
@@ -450,11 +451,12 @@ class BrowseResult:
     """One browse-task attempt, the evidence behind it and whether state changed.
 
     ``verification`` names the proof: ``progress_advanced``, ``progress_complete``,
-    ``progress_unchanged`` (the row was read and its badge did not advance),
-    ``row_gone``, ``action_completed``, ``action_gone``, ``daily_limit``,
-    ``row_complete``, ``row_vanished``, ``no_change`` (present but no readable
-    badge establishes a change), ``no_observation`` (the row was absent and no
-    positive signal could prove it gone), ``return_failed``,
+    ``row_claimed`` (the same row carries a drawn claim marker or a completed
+    badge), ``progress_unchanged`` (the row was read and its badge did not
+    advance), ``row_gone``, ``action_completed``, ``action_gone``,
+    ``daily_limit``, ``row_complete``, ``row_vanished``, ``no_change`` (present
+    but no readable badge establishes a change), ``no_observation`` (the row was
+    absent and no positive signal could prove it gone), ``return_failed``,
     ``redeem_interstitial`` or ``not_settled``. ``detail`` is the report-safe
     sentence.
     """
@@ -2152,7 +2154,7 @@ def _verify_completion(
         )
         opened_dismiss = _merge_dismiss_reports(opened_dismiss, opened.dismiss)
 
-        if attempt > 0 or verdict.status not in ('no_change', 'progress_unchanged') or not trusted:
+        if attempt > 0 or verdict.status not in ('no_change', 'progress_unchanged', 'action_gone') or not trusted:
             break
 
         # A paid task can leave its row rendered for a moment after the chip
@@ -2178,6 +2180,19 @@ def _verify_completion(
             return verdict, opened_dismiss, refresh_return
 
     assert opened is not None
+    if verdict.status == 'action_gone' and trusted:
+        # An actionless card is only a claim once two settled reads agree
+        # (#195). The row itself is still present on the populated list, so this
+        # is a claimed row rather than the row-gone signal reserved for a
+        # complete list that no longer shows it.
+        proof = f'badge {verdict.badge.text!r}' if verdict.badge is not None else 'no progress badge'
+        verdict = _Verdict(
+            status='row_claimed',
+            decisive=True,
+            detail=f'{title!r} reads as claimed on the sheet ({proof}; no action on two settled reads)',
+            badge=verdict.badge,
+            evidence=verdict.evidence,
+        )
     if _on_coins_page(opened.snapshot):
         # The inline route was already on the coins page; no second entry.
         return verdict, opened_dismiss, refresh_return
@@ -2253,6 +2268,19 @@ def _verdict(
             badge=badge,
             evidence=evidence,
         )
+    if row is not None and action is None and row_has_claimed_marker(row):
+        # The row itself carries the positive evidence: a drawn check, a
+        # ``Claimed`` word or a completed progress badge. A live action always
+        # outranks a claim marker (#195), so a frame drawing both is not settled
+        # here; it falls through to the unchanged/progress checks below.
+        proof = f'badge {badge.text!r}' if badge is not None and badge.complete else 'the claimed marker'
+        return _Verdict(
+            status='row_claimed',
+            decisive=True,
+            detail=f'{title!r} reads as claimed on the sheet ({proof})',
+            badge=badge,
+            evidence=evidence,
+        )
     if row is None:
         # Absence is only proof on the full boost list. The inline coin-page
         # rows are a conditional subset, so a missing row there proves nothing.
@@ -2268,14 +2296,6 @@ def _verdict(
             status='no_observation',
             decisive=False,
             detail=row_not_found_detail(title, snapshot),
-            badge=badge,
-            evidence=evidence,
-        )
-    if _row_has(row, DONE_LABELS):
-        return _Verdict(
-            status='action_completed',
-            decisive=True,
-            detail=f'{title!r} now reads as completed',
             badge=badge,
             evidence=evidence,
         )

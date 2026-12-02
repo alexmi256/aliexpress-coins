@@ -1,0 +1,75 @@
+{
+  "issue": 198,
+  "source_run": "20261202T100653Z",
+  "failure_attempt": "shopping_credits_checkin-attempt-1-20261202T101736Z",
+  "captured_at": {
+    "invite_frame": "2026-12-02T10:17:44.164439+00:00",
+    "failure_recorded_at": "2026-12-02T10:18:19.906476+00:00",
+    "roster_claimed_read": "2026-12-02T10:18:45.819017+00:00",
+    "claimed_sheet_manual_enumeration": "2026-12-02T05:37-05:50-05:00"
+  },
+  "source": {
+    "invite_frame": {
+      "file": "/home/alex/aecoins-evidence/20261202/frame-002.jpg",
+      "sha256": "76a9589690631a2da715d480405c2ebbc972914ace520e29787ec6d1b237ecca",
+      "size": [1200, 2000],
+      "mode": "RGB"
+    },
+    "claimed_sheet": {
+      "file": "/home/alex/aecoins-evidence/20261202/sheet_s2.png",
+      "sha256": "dcc64953043b92dbaebc7040931d90240264ecdfdb5a508c3939c1f590861166",
+      "size": [1200, 2000],
+      "mode": "RGBA"
+    }
+  },
+  "fixtures": {
+    "invite_only_event_issue_198.png": {
+      "from": "invite_frame",
+      "sha256": "61f01ebf7b7475427bb9a48cb64c94280e3e2d182c5d0825a8e87c64dde21853",
+      "transform": "RGB JPEG converted to RGB, palette-quantized to 64 colours",
+      "mask": "none; the event page carries no account nickname, balance, order, cart, address or notification content",
+      "observed_labels": [
+        "For big prizes check in daily!",
+        "Sorry, this event is currently invite-only.",
+        "Keep an eye out for invites!",
+        "Play more"
+      ]
+    },
+    "shopping_credits_checkin_issue_198_claimed.png": {
+      "from": "claimed_sheet",
+      "sha256": "a149997805a8e0acf57dde98e35fb5be6f141f5714d2e7b7f93d30b84e8b1eeb",
+      "transform": "RGBA converted to RGB, balance pill masked, palette-quantized to 64 colours",
+      "mask": "white rectangle (20, 280)-(400, 410) covering the coin balance and its coin icon",
+      "observed_rows": [
+        "Browse recently viewed items",
+        "Check in to win Shopping credits",
+        "Visit the page via coins shortcut"
+      ],
+      "observed_control": "each row carries the pale-green claimed pill with a green check and no GO"
+    }
+  },
+  "observer_evidence": {
+    "observation_seq": 8,
+    "rows": {
+      "shopping_credits_checkin": {
+        "action": "GO",
+        "claimed": false,
+        "dispatch_target": [1006.5, 1510.0]
+      }
+    },
+    "next_observation_seq": 9,
+    "next_rows": {
+      "shopping_credits_checkin": {
+        "action": null,
+        "claimed": true,
+        "dispatch_target": null
+      }
+    },
+    "same_run_reader": "task_skipped key=shopping_credits_checkin reason=already claimed at 2026-12-02T10:18:46Z"
+  },
+  "replayed_claims": [
+    "the invite-only event page is a known destination reached by the legitimate GO tap",
+    "the same family's row is claimed on the post-attempt sheet, so the task settles from row_claimed evidence",
+    "a sheet that still offers a live GO keeps the task failed and the row dispatchable"
+  ]
+}

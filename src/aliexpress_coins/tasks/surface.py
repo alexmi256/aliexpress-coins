@@ -34,7 +34,7 @@ from aliexpress_coins.perception.matching import (
     similarity,
 )
 from aliexpress_coins.perception.snapshot import Snapshot, TextBox
-from aliexpress_coins.perception.state import TASK_TITLES, has_search_landing_markers
+from aliexpress_coins.perception.state import TASK_TITLES, has_invite_event_markers, has_search_landing_markers
 
 BOOST_MARKER = 'Coins boost'
 """The original header shared by the populated boost page and its empty state.
@@ -263,6 +263,7 @@ class Surface(StrEnum):
     SEARCH_LANDING = 'search_landing'
     SEARCH_RESULTS = 'search_results'
     PRODUCT_DETAIL = 'product_detail'
+    EVENT_PAGE = 'event_page'
     NON_APP = 'non_app'
     UNKNOWN = 'unknown'
 
@@ -307,6 +308,9 @@ def classify_surface(snapshot: Snapshot) -> Surface:
     if is_coin_store(snapshot):
         return Surface.COIN_STORE
 
+    if is_event_page(snapshot):
+        return Surface.EVENT_PAGE
+
     rows = has_task_rows(snapshot)
 
     if is_boost_page(snapshot):
@@ -336,6 +340,29 @@ def classify_surface(snapshot: Snapshot) -> Surface:
     return Surface.UNKNOWN
 
 
+def is_event_page(snapshot: Snapshot) -> bool:
+    """Whether the frame is an invite-only event landing (#198).
+
+    A task surface keeps precedence: the same words inside a boost row, product
+    page, search/coin surface or coin page are copy, not the destination. The
+    landing itself is identified structurally by
+    :func:`~aliexpress_coins.perception.state.has_invite_event_markers`, so a
+    renamed banner still matches and one literal string cannot classify a page.
+    """
+    if (
+        is_boost_page(snapshot)
+        or _is_coin_page(snapshot)
+        or is_product_detail(snapshot)
+        or is_coin_store(snapshot)
+        or is_surprise_grid(snapshot)
+        or is_search_landing(snapshot)
+        or is_search_results(snapshot)
+        or contains_text(snapshot, REDEEM_MARKER)
+    ):
+        return False
+    return has_invite_event_markers(snapshot)
+
+
 def is_non_app_surface(snapshot: Snapshot) -> bool:
     """Whether the frame is the measured launcher/clock surface, not an app page.
 
@@ -358,6 +385,7 @@ def is_non_app_surface(snapshot: Snapshot) -> bool:
         or _is_coin_page(snapshot)
         or is_surprise_grid(snapshot)
         or is_search_landing(snapshot)
+        or is_event_page(snapshot)
         or contains_text(snapshot, 'Coins quiz')
     ):
         return False
@@ -665,6 +693,7 @@ __all__ = [
     'is_boost_page',
     'is_coin_store',
     'is_empty_boost',
+    'is_event_page',
     'is_inline_summary',
     'is_logged_out',
     'is_non_app_surface',

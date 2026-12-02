@@ -144,6 +144,7 @@ __all__ = [
     'open_boost_list',
     'orphan_subtitle_patterns',
     'read_roster_log',
+    'row_has_claimed_marker',
     'wait_for_coin_page',
 ]
 
@@ -3470,6 +3471,16 @@ def _claimed_title_decision(
     if joined_decision.rule is None:
         return None
     return joined, None, joined_decision, joined_context
+
+
+def row_has_claimed_marker(row: Row) -> bool:
+    """Whether ``row`` itself carries a drawn claim marker or a completed badge.
+
+    A verification read has no second sample to promote an actionless card, so
+    it may only call a row claimed when the row itself proves it. This is the
+    same positive-marker rule the roster reader applies to one card (#195).
+    """
+    return _has_claimed_marker(row, (row,))
 
 
 def _has_claimed_marker(row: Row, rows: Sequence[Row]) -> bool:
