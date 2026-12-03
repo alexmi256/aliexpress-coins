@@ -16,7 +16,7 @@ loop wrapped in safety guards, daily state, and structured reporting.
               Controller (clamp, jitter, dry-run) ─▶ PopupDismisser         control/
                                          │
                                          ▼
-              executors (signin, browse, search, quiz, surprise, notifications) tasks/
+              executors (signin, browse, search, quiz, surprise, shortcut, notifications) tasks/
                                          │
                                          ▼
               DailyStateStore + RunReport + Apprise / webhook / ntfy        runner/
@@ -29,7 +29,7 @@ loop wrapped in safety guards, daily state, and structured reporting.
 | transport | `transport.py` | shared `AdbRunner` protocol and `SubprocessAdbRunner` |
 | perception | `perception/{capture,ocr,snapshot,geometry,layout,matching,templates,state,waits,scroll,artifacts,errors}.py` | screencap, RapidOCR, frame geometry profiles, row grouping, fuzzy matching, scaled templates, screen classification, waits, search-scrolling, artifact sidecars |
 | control | `control/{device,controller,popups,errors}.py` | typed adb input (`AdbInputDevice`), clamped/jittered/dry-run `Controller`, layered popup dismissal (`PopupDismisser`, `specs/popups.yaml`) |
-| tasks | `tasks/{catalogue,dispatch,surface,discovery,signin,browse,search,quiz,quiz_bank,surprise,notifications,errors}.py` | Pydantic task policy (`specs/tasks.yaml`), sealed `DispatchGate`, surface routing & roster observation, and the six task executors + `data/quiz_bank.json` |
+| tasks | `tasks/{catalogue,dispatch,surface,discovery,signin,browse,search,quiz,quiz_bank,surprise,shortcut,notifications,errors}.py` | Pydantic task policy (`specs/tasks.yaml`), sealed `DispatchGate`, surface routing & roster observation, and the seven task executors + `data/quiz_bank.json` |
 | runner | `runner/{config,device,engine,safety,failures,state,lock,report,notify,recording,levels,schedule,timezone,errors}.py` | env config, device hygiene & routes (`AdbDevice`), nightly walk (`engine`), `SafetyGuard`, failure taxonomy, atomic daily state, exclusive `run.lock`, reports, per-attempt failure recordings, notifications, scheduler, timezone check |
 | entry & tools | `cli.py`, `doctor.py`, `tools/capture_frames.py` | `version`, `doctor`, `idle`, `run` (`--once` / `--schedule`, `--dry-run`); developer fixture capture |
 
@@ -61,18 +61,29 @@ autouse guards in `tests/conftest.py` that forbid real sockets and process spawn
 
 ## Data flow of one night
 
+The executable state machine, every recovery edge, the per-task machines and the measured timing
+are in [`09-task-flow.md`](09-task-flow.md). This is the short version:
+
 ```text
 acquire run.lock → timezone check → hygiene (wake, keyguard check, portrait lock, stayon)
-  → warm start FirstActivity (~10 s settle) → shortcut deep link → popup sweep
-  → read balance-before [shots/balance-before.{png,json}]
-  → open the boost sheet ("Earn more"; `Coins boost` or `Earn more coins`; warm re-entry if empty_boost) → enumerate roster
-  → claim daily sign-ins (streak Collect + boost Daily check-in)
-  → select next row by category cost/key/title → DispatchGate → budget/daily-limit check
-  → executor (failure frames observed inside the safety seam) → verify → roster diff
+  → warm start FirstActivity (~10 s settle) → signed-in guard → start normalisation (#168)
+  → first-run-of-day forced reload (#178, only when the pre-reset frame was already a coins page;
+    a dirty start that normalisation reset skips it, #210) → read balance-before [shots/balance-before.{png,json}]
+  → shortcut deep link → additive widget visit once (#205) → popup sweep
+  → open the boost sheet ("Earn more"; `Coins boost` or `Earn more coins`; one warm re-entry if
+    empty_boost) → enumerate roster (scrolled, sampled; inline fallback if the sheet cannot open)
+  → select next row by category cost/key/title (sign_in first)
+  → DispatchGate → budget/daily-limit check → executor
+  → executor (failure frames observed inside the safety seam) → verify on screen
+  → reset/re-read/retry once on a retryable failure (#168) → roster diff / rotation sample
   → failed/aborted attempt? write failures/<key>-attempt-<n>-<timestamp>/ (pinned frames + sidecar)
   → return to coins page → read balance-after → restore device settings
-  → write run.json + summary.md → prune old runs → notify → release run.lock
+  → write run.json + summary.md → night decision → prune old runs → notify → release run.lock
 ```
+
+Daily sign-ins are the `sign_in` task category, selected first and authorized by the same
+`DispatchGate` as every other row; they are not a phase before the gate. The diagrams in
+[`09-task-flow.md`](09-task-flow.md) §1 cite the exact lines.
 
 ### Roster order and selection
 
@@ -147,6 +158,12 @@ Architecture decisions are recorded in [`adr/`](adr/README.md).
 
 ## Not built / descoped
 
-- `shortcut` and `widget` task executors and widget-route fallback (catalogued in `specs/tasks.yaml`,
-  skipped as `no executor`; descoped in #27 because the shortcut URI needs no launcher item).
+- The older `coins_shortcut` (add-a-shortcut) and `coins_widget` (add-a-widget) setup families
+  still have **no executor** and are skipped as `no executor`. The separate
+  `coins_shortcut_visit` family does have an executor (`tasks/shortcut.py`); it creates, uses and
+  removes the launcher item (`runner/engine.py:643-659`; `specs/tasks.yaml:206-242`).
+- The widget route is not a fallback or recovery route. The captured widget visit is fired
+  additively once per run after the first shortcut and before the first roster read (#205); it
+  installs nothing and a failure leaves the run on the shortcut route
+  (`runner/engine.py:1072-1107`; `07-navigation-map.md:20-22`).
 - An HTTP/API-first spike (#9; see [`adr/0001`](adr/0001-drive-the-ui-not-the-api.md)).

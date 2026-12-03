@@ -522,9 +522,18 @@ confirmation on a real day boundary is still ⬜; the frame-level behaviour is c
 
 ## 7. Run flow on the app
 
-`FirstActivity` (~10 s warm-up) → shortcut deep link → popup sweep → `balance-before` → `Earn more`
-(warm re-entry on `empty_boost`) → daily sign-ins → `DispatchGate` + executors + positive
-verification → return to coins page → `balance-after` → report. See
+`FirstActivity` (~10 s warm-up) → signed-in guard → start normalisation (#168) → first-run-of-day
+reload (#178, only when the pre-reset frame was already a coins page; a dirty start that
+normalisation reset skips it, #210) → `balance-before` → shortcut deep link → additive widget visit
+once (#205) → popup
+sweep → `Earn more` (warm re-entry on `empty_boost`) → enumerate the sampled roster → select the
+next row (`sign_in` first) → `DispatchGate` → executor → positive verification → reset/re-read/retry
+once on a retryable failure (#168) → roster diff → return to coins page → `balance-after` → night
+decision → report.
+
+Daily sign-ins are one task category behind that same gate, not a separate phase before it. The
+full run-level and per-task state machines, every recovery edge, the complete failure table and
+the measured timing are in [`09-task-flow.md`](09-task-flow.md). See
 [`07-navigation-map.md`](07-navigation-map.md) for screen markers and transitions.
 
 ## 8. Still unknown
