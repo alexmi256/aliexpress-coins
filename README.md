@@ -282,7 +282,7 @@ so perception is **screenshot → RapidOCR → `TextBox[]`**. Row pairing uses f
 tolerances (`2.25 × median` box height), scrolling is search-based, popup close glyphs scale from
 frame width, and last-resort popup fallbacks are keyed by `doctor`'s geometry profile id. Every
 dispatched row crosses `DispatchGate`, concurrent runs coordinate on `state/run.lock`, and every
-error maps to one of 16 typed failure codes with an explicit retry policy (`stage ×1`, `task ×1`
+error maps to one of 17 typed failure codes with an explicit retry policy (`stage ×1`, `task ×1`
 only when `acted=False`, or `none`).
 
 | document | contents |
@@ -290,6 +290,7 @@ only when `acted=False`, or `none`).
 | [`docs/06-runbook.md`](docs/06-runbook.md) | operator reference: local setup, reports, failure codes, portability limits |
 | [`docs/02-architecture.md`](docs/02-architecture.md) | package layout (`src/aliexpress_coins/`), data flow, invariants, ADRs |
 | [`docs/05-app-knowledge.md`](docs/05-app-knowledge.md) | measured AliExpress behaviour, task surface, navigation map, open unknowns |
+| [`docs/09-task-flow.md`](docs/09-task-flow.md) | run and task state machines, complete failure/recovery table, measured timing and optimisation evidence |
 | [`docs/03-conventions.md`](docs/03-conventions.md) | enforced engineering rules, testing seams, requirements & decisions of record |
 
 ## Troubleshooting
