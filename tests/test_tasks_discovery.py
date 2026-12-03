@@ -856,6 +856,40 @@ def test_a_launcher_with_icons_is_never_an_inline_task_surface(
     assert device.taps == []
 
 
+def test_the_after_first_navigation_hook_runs_before_the_first_read_only(
+    frames: dict[str, Snapshot],
+    corpus: PopupCorpus,
+    catalogue: TaskCatalogue,
+) -> None:
+    device = _RecordingDevice()
+    controller = _controller(device, frames['launcher'])
+    routes: list[SurfaceRoute] = []
+    hooks: list[tuple[SurfaceRoute, tuple[SurfaceRoute, ...]]] = []
+
+    def navigate(route: SurfaceRoute) -> None:
+        routes.append(route)
+
+    def after_first_navigation(route: SurfaceRoute) -> None:
+        # The shortcut is already recorded, so the hook sees the route it follows
+        # and runs before either read; the refresh re-entry must not call it again.
+        hooks.append((route, tuple(routes)))
+
+    roster = discover_roster(
+        controller,
+        lambda: frames['launcher'],
+        corpus,
+        catalogue,
+        navigate=navigate,
+        after_first_navigation=after_first_navigation,
+        timeout=2,
+        interval=1,
+    )
+
+    assert routes == [SurfaceRoute.SHORTCUT, SurfaceRoute.SHORTCUT]
+    assert hooks == [(SurfaceRoute.SHORTCUT, (SurfaceRoute.SHORTCUT,))]
+    assert roster.empty
+
+
 def test_a_claimed_card_without_any_task_action_is_not_a_usable_roster() -> None:
     snapshot = _snapshot(
         _box('Daily coins', 100, 500, 500, 540),

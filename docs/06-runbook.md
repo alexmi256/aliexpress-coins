@@ -413,7 +413,7 @@ Local runs write under the current directory:
 ```text
 runs/<UTC timestamp>/          # e.g. runs/20261123T015402Z/
 ├── summary.md                 # the human report
-├── run.json                   # the machine-readable twin (schema 7)
+├── run.json                   # the machine-readable twin (schema 8)
 ├── run.jsonl                  # structured process log, one JSON object per line
 ├── roster.jsonl               # every roster observation and its diff
 ├── shots/
@@ -774,15 +774,16 @@ Raise a limit only deliberately; a larger budget is not a fix for a slow network
 
 ### `run.json`
 
-`run.json` is the same report plus every field a script may need. Schema `7`. The important keys:
+`run.json` is the same report plus every field a script may need. Schema `8`. The important keys:
 
 | key | meaning |
 |---|---|
-| `schema` | report schema; `7` is this build |
+| `schema` | report schema; `8` is this build |
 | `run_id`, `status`, `detail` | identity and terminal sentence |
 | `started_at`, `finished_at`, `budget` | wall-clock evidence |
 | `hygiene`, `geometry` | what the device said before the first capture |
 | `surface`, `roster`, `route_error`, `observations` | what the roster looked like; `roster.rotation` carries `samples`, `stable_samples`, `union_sizes` (the union size after each sample), `first_seen` (family → sample), `sample_families` (families in each sample), `stopping_reason`, `sample_bound`, `stable`, `confirmed`, `unread_families` (still claimable and fatal), `not_offered` / `not_offered_families` (dormant with evidence) and `already_claimed_families` |
+| `widget_link` | the once-per-run additive widget visit: `fired`, `uri` (with the fresh `_launchTID`), `launch_tid`, `landed`, `activity` and `detail` |
 | `balance_before`, `balance_after`, `balance_delta`, `balance_note` | the two recorded frames, or why one is unknown |
 | `popups_closed`, `shots`, `artifact_errors` | artifacts and best-effort write failures |
 | `failure_recordings` | one entry per recorded attempt: task/key/attempt, failure or abort code, artifact directory, frame and sidecar paths |
@@ -808,8 +809,8 @@ their `.json` sidecars; the balance is the bare number in the top quarter of the
 `run.jsonl` is the process log. Every line is a JSON object; the useful `event` values are
 `run_started`, `run_hygiene`, `policy_refusal`, `task_skipped`, `task_outcome`, `failure_retry`,
 `surface_reset`, `start_normalisation`, `day_refresh`, `task_recovery`, `roster_observe_failed`,
-`run_aborted`, `run_failed`, `notification_sent` / `notification_failed`, `runs_pruned` and
-`run_finished`. The level is on every line, so a pipeline can filter `level=ERROR` without parsing
+`widget_link_fired` / `widget_link_failed`, `run_aborted`, `run_failed`,
+`notification_sent` / `notification_failed`, `runs_pruned` and `run_finished`. The level is on every line, so a pipeline can filter `level=ERROR` without parsing
 prose.
 
 `roster.jsonl` is the observed task list over time: each observation, what appeared, what

@@ -89,7 +89,7 @@ def test_a_full_report_round_trips_through_json_and_markdown(tmp_path: Path) -> 
     payload = json.loads(report.json_path.read_text(encoding='utf-8'))
     summary = report.summary_path.read_text(encoding='utf-8')
 
-    assert payload['schema'] == 7
+    assert payload['schema'] == 8
     assert payload['run_id'] == '20261122T033000Z'
     assert payload['status'] == 'budget'
     assert payload['budget'] == {'seconds': 1200.0, 'used_seconds': 60.0}
@@ -111,6 +111,26 @@ def test_a_full_report_round_trips_through_json_and_markdown(tmp_path: Path) -> 
     assert '**Popups closed:** bundle_badge: 1, launch_modal: 2' in summary
     assert '**Notification:** failed via webhook: HTTPError: 500' in summary
     assert report.ok is True
+
+
+def test_a_widget_link_that_lands_elsewhere_keeps_the_shortcut_route_in_the_summary(tmp_path: Path) -> None:
+    report = _report(tmp_path)
+    report.widget_link = {
+        'fired': True,
+        'uri': 'aliexpress://goto?url=widget',
+        'launch_tid': 'launch-tid',
+        'landed': False,
+        'activity': None,
+        'detail': 'the widget link fired but the focused activity could not be read',
+    }
+    report.finish(RunStatus.COMPLETED, budget_used_seconds=1.0, finished_at=FINISHED)
+
+    report.write()
+
+    summary = report.summary_path.read_text(encoding='utf-8')
+    assert 'fired `aliexpress://goto?url=widget`; landed on unreadable focus' in summary
+    assert 'continued on the shortcut route' in summary
+    assert json.loads(report.json_path.read_text(encoding='utf-8'))['widget_link']['landed'] is False
 
 
 def test_an_incomplete_roster_warning_reaches_both_report_files(tmp_path: Path) -> None:

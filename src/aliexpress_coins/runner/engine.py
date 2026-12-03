@@ -61,7 +61,7 @@ from aliexpress_coins.perception.state import CaptureSource, ScreenState, classi
 from aliexpress_coins.perception.templates import TemplateStore, load_templates
 from aliexpress_coins.perception.waits import wait_for_text, wait_until_stable
 from aliexpress_coins.runner.config import MAX_TASK_DISPATCHES, RunConfig
-from aliexpress_coins.runner.device import AdbDevice, HygieneDevice
+from aliexpress_coins.runner.device import AdbDevice, HygieneDevice, WidgetLinkResult
 from aliexpress_coins.runner.errors import AppLoggedOut, ConfigError, RunBudgetExceeded, RunInterrupted
 from aliexpress_coins.runner.failures import (
     Failure,
@@ -601,6 +601,7 @@ class RunContext:
     hygiene: HygieneDevice
     navigate: RouteFirer
     state: DailyStateStore
+    fire_widget_link: Callable[[], WidgetLinkResult] | None = None
     app_foreground: Callable[[], bool | None] | None = None
     warm_start: Callable[[], None] | None = None
     cold_start: Callable[[], None] | None = None
@@ -652,8 +653,9 @@ DISPATCH_TABLE: dict[TaskCategory, str] = {
 
 The measured `Visit the page via coins shortcut` row is dispatchable through its
 own executor. The older `shortcut`/`widget` setup families remain absent: their
-launcher-item actions belong to #27 and are reported as skipped rather than
-guessed at.
+launcher-item actions are reported as skipped rather than guessed at. The widget
+row still has no executor, but #205 fires the captured widget visit once per run
+as a run-scoped action, outside the roster and dispatch accounting.
 """
 
 TASK_RECOVERY_ATTEMPTS = UNEXPECTED_SCREEN_LIMIT
@@ -909,6 +911,7 @@ def make_live_context(
     warm_start = _guarded_call(device.warm_start, stop)
     cold_start = _guarded_call(getattr(device, 'cold_start', device.warm_start), stop)
     fire_route = _guarded_call(device.navigate, stop)
+    fire_widget = _guarded_call(device.fire_widget_link, stop)
     read_shortcut = _guarded_call(device.coins_shortcut_pinned, stop)
     launch_shortcut_call = _guarded_call(device.launch_coins_shortcut, stop)
     remove_shortcut_call = _guarded_call(device.clear_app_shortcuts, stop)
@@ -957,6 +960,7 @@ def make_live_context(
         catalogue=catalogue,
         hygiene=device,
         navigate=navigate,
+        fire_widget_link=fire_widget,
         app_foreground=foreground,
         warm_start=warm_start,
         cold_start=cold_start,
@@ -1065,6 +1069,43 @@ def run_once(
     except Exception as exc:
         log.warning('%s', _event('run_log_failed', detail=f'{type(exc).__name__}: {exc}'))
 
+    widget_link_attempted = False
+
+    def fire_widget_link_once(route: SurfaceRoute | None = None) -> None:
+        """Fire the additive widget visit after the first shortcut, once a run.
+
+        The flag lives for the whole ``run_once`` call, so refresh re-entries,
+        recovery resets, surface restarts and retries cannot fire it again. A
+        dry run calls it without a route because it may already be on the coin
+        page. Any failure is logged and leaves the run on the shortcut route
+        (#205).
+        """
+        nonlocal widget_link_attempted
+        if widget_link_attempted or (route is not None and route is not SurfaceRoute.SHORTCUT):
+            return
+        widget_link_attempted = True
+        fire = context.fire_widget_link
+        if fire is None:
+            return
+        try:
+            link = fire()
+        except RunInterrupted:
+            raise
+        except Exception as exc:
+            detail = f'{type(exc).__name__}: {exc}'
+            report.widget_link = {'fired': False, 'landed': False, 'detail': detail}
+            log.warning('%s', _event('widget_link_failed', detail=detail))
+            return
+        report.widget_link = link.as_dict()
+        log.log(
+            logging.INFO if link.landed else logging.WARNING,
+            '%s',
+            _event('widget_link_fired', **link.as_dict()),
+        )
+        if not link.landed:
+            log.warning('%s', _event('widget_link_fallback', detail=link.detail))
+            context.navigate(SurfaceRoute.SHORTCUT)
+
     safety = context.safety if context.safety is not None else SafetyGuard(catalogue=context.catalogue)
     context.safety = safety
     context.capture = safety.wrap(recorder.wrap(raw_capture))
@@ -1097,7 +1138,16 @@ def run_once(
         frame = _capture(context.capture)
         _guard_signed_in(context, frame)
         if context.config.dry_run:
-            _plan_dry_run(context, report, frame, gate, log, task_budget=task_budget, budget_seconds=budget)
+            _plan_dry_run(
+                context,
+                report,
+                frame,
+                gate,
+                log,
+                task_budget=task_budget,
+                budget_seconds=budget,
+                fire_widget_link=fire_widget_link_once if context.fire_widget_link is not None else None,
+            )
             status = report.status
             detail = report.detail or 'dry run planned no tasks'
         else:
@@ -1140,7 +1190,12 @@ def run_once(
                 log,
                 record_dismissal,
             )
-            roster, route_error = _discover_or_fallback(context, controller, on_dismiss=record_dismissal)
+            roster, route_error = _discover_or_fallback(
+                context,
+                controller,
+                on_dismiss=record_dismissal,
+                after_first_navigation=fire_widget_link_once,
+            )
             roster = _with_settled_families(roster, context.state, context.catalogue)
             if _empty_day_contradiction(roster, context.state, context.catalogue):
                 contradiction_frame = _capture(context.capture)
@@ -1153,7 +1208,12 @@ def run_once(
                     trigger='empty_day_contradiction',
                     on_dismiss=record_dismissal,
                 )
-                reread, route_error2 = _discover_or_fallback(context, controller, on_dismiss=record_dismissal)
+                reread, route_error2 = _discover_or_fallback(
+                    context,
+                    controller,
+                    on_dismiss=record_dismissal,
+                    after_first_navigation=fire_widget_link_once,
+                )
                 reread = _with_settled_families(reread, context.state, context.catalogue)
                 if day_refresh is None or (contradiction.proved and not day_refresh.proved):
                     day_refresh = contradiction
@@ -2029,12 +2089,16 @@ def _plan_dry_run(
     *,
     task_budget: TaskBudget,
     budget_seconds: float,
+    fire_widget_link: Callable[[], None] | None = None,
 ) -> None:
     """Plan the night from the settled visible surface without tapping.
 
     The route may be fired to reach the coins page (an ``am start``, not an
     in-app tap), then the same :func:`wait_for_coin_page` a live run uses must
-    see the page stop loading before the roster is enumerated. A recognized
+    see the page stop loading before the roster is enumerated. A dry run also
+    fires the additive widget visit once before its settled read (#205), either
+    after the shortcut it takes or in place when it is already on a coin page.
+    A recognized
     task surface with missing rows also waits for frame stability and performs
     a bounded re-read of the actual row set. Those are the #19 primitives behind
     #76/#120: classifying a partial render once and calling the resulting zero
@@ -2073,6 +2137,8 @@ def _plan_dry_run(
             report.plan_note = settle_note
             return False
         routes.append(SurfaceRoute.SHORTCUT)
+        if fire_widget_link is not None:
+            fire_widget_link()
         return True
 
     def settle(*, await_page: bool) -> None:
@@ -2226,11 +2292,21 @@ def _plan_dry_run(
         # The probe can arrive directly on a boost page whose header and titles
         # rendered before its controls, or with only the first row painted.
         # Settle that page in place instead of reporting the first partial frame
-        # or needlessly re-navigating.
-        settle(await_page=False)
+        # or needlessly re-navigating. The widget visit is additive, so it is
+        # fired here before the plan's first settled read (#205).
+        if fire_widget_link is not None:
+            fire_widget_link()
+            settle(await_page=True)
+        else:
+            settle(await_page=False)
         roster = read_roster()
     else:
-        roster = initial_roster
+        if fire_widget_link is not None:
+            fire_widget_link()
+            settle(await_page=True)
+            roster = read_roster()
+        else:
+            roster = initial_roster
 
     if surface in (Surface.ROWS_ABSENT, Surface.ROWS_PRESENT, Surface.INLINE_SUMMARY, Surface.BOOST_PAGE):
         roster = confirm_roster(roster)
@@ -2565,6 +2641,7 @@ def _discover_or_fallback(
     controller: Controller,
     *,
     on_dismiss: Callable[[DismissReport], None] | None = None,
+    after_first_navigation: Callable[[SurfaceRoute], None] | None = None,
 ) -> tuple[Roster, str | None]:
     """Open the best task surface, or enumerate what the current frame shows.
 
@@ -2583,6 +2660,7 @@ def _discover_or_fallback(
                 context.corpus,
                 context.catalogue,
                 navigate=context.navigate,
+                after_first_navigation=after_first_navigation,
                 refresh=True,
                 scroll=context.scroll_rosters,
                 templates=context.templates,

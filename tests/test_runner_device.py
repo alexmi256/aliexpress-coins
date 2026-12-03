@@ -344,10 +344,10 @@ def test_cold_start_force_stops_the_app_before_starting_it_normally() -> None:
     ]
 
 
-def test_the_widget_route_is_refused_rather_than_guessed() -> None:
+def test_the_widget_route_is_not_a_navigation_route() -> None:
     runner = ScriptedAdbRunner()
     device = AdbDevice('usb-serial', runner=runner)
-    with pytest.raises(DeviceError, match='not implemented'):
+    with pytest.raises(DeviceError, match='fire_widget_link'):
         device.navigate(SurfaceRoute.WIDGET)
     assert runner.calls == []
 

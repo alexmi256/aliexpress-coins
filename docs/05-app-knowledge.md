@@ -17,13 +17,13 @@ Legend: ✅ observed · ⬜ inferred from an observation · ❓ unknown.
 | route | how | settles on | notes |
 |---|---|---|---|
 | **shortcut deep link** ✅ | `am start -a android.intent.action.VIEW -d 'aliexpress://goto?url=https%3A%2F%2Fm.aliexpress.com%2Fp%2Fcoin-index%2Findex.html'` | `AdcActivity` (`coinindex`) | **Primary route.** Works with `coinsPromotion` uninstalled; must target a warm app (§4b). |
-| **widget** ✅ | `AECoin2x2NormalWidget` (`from=widget&aewidget_*`) | `AdcActivity` | Produced `Collect` + inline rows in session 2; descoped (#27). |
+| **widget visit** ✅ | synthesised click intent (`from=widget&aewidget_*`), fired once per run after the shortcut (#205) | `AdcActivity` | Landed on `AdcActivity` in live run `20261203T153623Z`; a manual probe rendered the `Collect` control and inline rows. The run installs no widget: only the visit intent is replayed. |
 | **Account card** ⚠️ | Account tab → promo card | varies | Rotates between coins and coupon cards; not implemented. |
 | bare `/p/coin-index/` ❌ | `am start -d https://www.aliexpress.com/p/coin-index/…` | blank WebView | Missing `aliexpress://goto?url=` wrapper. |
 
 `AdcActivity` renders either the **plain/shortcut** layout (header, redeem card, `Daily coins`
 streak, mini-game tiles, feed — inline task rows may be absent), the **widget** layout (adds
-`Collect` and inline rows), or, since 2026-11-29, the **inline summary** layout: a four-row
+`Collect` and inline rows; selected by the synthesised widget visit, #205), or, since 2026-11-29, the **inline summary** layout: a four-row
 `Daily coins` summary whose rows are an entry point, not a dispatchable list (§4f). Because inline
 rows are conditional and the summary is entry-only, the runner opens the fuller `Earn more coins`
 sheet (older layout: `Coins boost`) and treats inline rows as a partial subset.
@@ -46,7 +46,7 @@ after it (both accepted, §4f). The roster is server-driven and rotates between 
 | Turn on notifications | Stay informed when rewards drop | +1 | — | allowed: `notification` (`notifications.py`) |
 | Add a coins shortcut | One tap away from your daily rewards | +1 | — | catalogued `shortcut`; descoped (#27, skipped `no executor`) |
 | **Visit the page via coins shortcut** | Unlock a daily surprise | +1 | — | allowed: `shortcut_visit` (`shortcut.py`); accepts the shortcut sheet, uses the launcher item, verifies +1 and removes the pin (#130, #158) |
-| Add & start using our widget | Add our widget to your homescreen to use | +1 | — | catalogued `widget`; descoped (#27, skipped `no executor`) |
+| Add & start using our widget | Add our widget to your homescreen to use | +1 | — | catalogued `widget`; the run visits the widget layout additively once per run (#205), but the row still has no executor (`no executor`). The first post-fire read on 2026-12-03 showed it already claimed, but there was no pre-fire read, so whether the visit credited it remains ❓ |
 | Search for what you love | Earn by using keywords to explore items | +1 | `0/2` | allowed: `browse` (`search.py`) |
 | View Super discounts | Check out this page for 15 seconds | +1 | — | allowed: `super_discounts` (`browse_wait`, `browse.py`) |
 | Place an order on this page | Each order grants you rewards | — | `0/3` | **refused** (`spending_order`) |
@@ -366,11 +366,18 @@ Its night was still `incomplete_roster` only because `daily_checkin`, `learn_to_
   `Visit the page via coins`, and `AdcActivity` was resumed at the end. The run's own balance shots
   bracket the whole night at `147 -> 152`. Sanitized evidence is in
   `tests/data/flows/shortcut_visit_issue_158_round2.json`.
-- **Launcher items ✅ (descoped #27):** adding earns the task row and a widget visit rendered
-  `Collect`/inline rows in session 2. The `Visit the page via coins shortcut` row is a separate
-  numbered family: its observed credit followed a launcher launch, so #158 now creates, uses and
-  removes that one item instead of leaving the row for the operator (#130). The generic shortcut and
-  widget catalogue families remain without executors.
+- **Launcher items ✅:** adding earns the task row and a widget visit rendered `Collect`/inline rows
+  in session 2. The `Visit the page via coins shortcut` row is a separate numbered family: its
+  observed credit followed a launcher launch, so #158 now creates, uses and removes that one item
+  instead of leaving the row for the operator (#130). The `Add & start using our widget` row remains
+  without an executor, but a run now fires the captured widget click intent once, after the shortcut
+  and before the first roster read (#205). The fire is additive and non-fatal: it is not a recovery
+  route, it never installs a widget or changes the home screen, and a failure leaves the run on the
+  shortcut route. Live run `20261203T153623Z` recorded one `widget_link_fired` event and its first
+  post-fire boost read showed the widget row already claimed (no action). That run has no pre-fire
+  read and later aborted on an unrelated launcher/unknown surface, so the claim is not proof that the
+  visit credited it. A manual probe rendered the widget layout's `Collect` control and inline rows ✅.
+  Whether any widget visit ever credits the row remains ❓.
 
 ### 5b. Flows walked end to end
 
@@ -533,3 +540,4 @@ verification → return to coins page → `balance-after` → report. See
 | When is `Learn to save money with Coins Credits` offered? ❓ | it was absent from 15 full reads on 2026-11-26 while the catalogue still called it claimable; the destination, timer and reward are unverified (§4e) | sample another day/window and check whether the account completed it before the daily-state era; do not remove the catalogue row just to close a night (#159) |
 | Is the 2026-11-29 layout staged per account, and does the old `Coins boost` sheet still reach some accounts? ❓ | both headers are accepted, but only one account was measured; a per-account split would explain why the rename looked abrupt | run on another account/device or watch the same account across a rollout and record the header in `run.json` (#183) |
 | Do the inline summary rows ever carry a real `GO`? ❓ | the measured summary is entry-only; a variant with an action would change whether inline is dispatchable | capture the inline page on a day with unclaimed rows and a freshly reloaded account (#183) |
+| Does the synthesised widget visit ever credit `Add & start using our widget`? ❓ | it decides whether `coins_widget` can stop being `no executor`; the 2026-12-03 live run fired the visit and the first post-fire read showed the row claimed, but there was no pre-fire baseline and the run aborted on an unrelated surface, so a visit alone is not proof | repeat the once-per-run visit on a day the row is offered, reading the row before and after the fire, and check for a claimed badge or a balance change (#205) |
