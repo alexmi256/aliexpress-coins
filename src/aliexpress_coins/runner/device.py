@@ -53,10 +53,12 @@ from aliexpress_coins.tasks.surface import (
     SHORTCUT_DEEP_LINK,
     SHORTCUT_LAUNCH_DEEP_LINK,
     SurfaceRoute,
+    widget_launch_deep_link,
 )
 from aliexpress_coins.transport import AdbResult, AdbRunner, SubprocessAdbRunner
 
 __all__ = [
+    'ADC_ACTIVITY',
     'APP_ACTIVITY',
     'APP_PACKAGE',
     'SHORTCUT_PIN_ID',
@@ -65,6 +67,7 @@ __all__ = [
     'DeviceCommandResult',
     'HygieneReport',
     'SubprocessCommandRunner',
+    'WidgetLinkResult',
 ]
 
 DeviceCommandResult = AdbResult
@@ -82,8 +85,23 @@ APP_PACKAGE = 'com.alibaba.aliexpresshd'
 APP_ACTIVITY = f'{APP_PACKAGE}/com.aliexpress.app.FirstActivity'
 """The normal launcher activity; starting it warms the process the route needs."""
 
+ADC_ACTIVITY = f'{APP_PACKAGE}/com.aliexpress.adc.ui.impl.AdcActivity'
+"""The activity every measured coin-page route settles on (docs/07 §1).
+
+The full component was read live on 2026-12-03. :func:`_is_adc_activity` matches
+the activity's own class name, so a renamed package path still counts.
+"""
+
 SHORTCUT_PIN_ID = 'coinsPromotion'
 """The app's pinned ``Coins`` shortcut id (docs/05 §5)."""
+
+WIDGET_LANDING_SECONDS = 1.5
+"""A bounded pause after the widget intent before reading the focused activity.
+
+The app is already warm when this fires, so the route is a page swap rather than
+a launch. The check is evidence, not a retry: a focus that still is not
+``AdcActivity`` is reported and the caller stays on the shortcut route.
+"""
 
 _PREVIEW_BYTES = 200
 RESTORE_TIMEOUT_SECONDS = 1.5
@@ -139,6 +157,28 @@ class HygieneReport:
             'was_asleep': self.was_asleep,
             'kept_awake': self.kept_awake,
             'app_installed': self.app_installed,
+            'detail': self.detail,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class WidgetLinkResult:
+    """One fired widget visit and whether it landed on the coin activity."""
+
+    uri: str
+    launch_tid: str
+    landed: bool
+    activity: str | None
+    detail: str
+
+    def as_dict(self) -> dict[str, object]:
+        """Render the visit for ``run.json`` and ``run.jsonl``."""
+        return {
+            'fired': True,
+            'uri': self.uri,
+            'launch_tid': self.launch_tid,
+            'landed': self.landed,
+            'activity': self.activity,
             'detail': self.detail,
         }
 
@@ -286,9 +326,12 @@ class AdbDevice:
             raise DeviceUnavailable(f'{self.serial}: {detail}')
 
     def navigate(self, route: SurfaceRoute) -> None:
-        """Fire the shortcut intent, or refuse an unimplemented route."""
+        """Fire the shortcut intent; the widget visit has its own action (#205)."""
         if route is not SurfaceRoute.SHORTCUT:
-            raise DeviceError(f'the {route.value!r} route is not implemented (#27); use the shortcut route')
+            raise DeviceError(
+                f'the {route.value!r} route is not a navigation route; '
+                'the widget visit is fired once by fire_widget_link',
+            )
         self._shell(
             'am',
             'start',
@@ -298,6 +341,63 @@ class AdbDevice:
             SHORTCUT_DEEP_LINK,
             why='take the measured shortcut route to the coin page',
         )
+
+    def fire_widget_link(self) -> WidgetLinkResult:
+        """Fire the synthesised widget visit once and read where it landed.
+
+        The link is additive to the shortcut entry, not a replacement for it.
+        A fresh ``_launchTID`` is generated for every call, so an operator can
+        match the ``run.jsonl`` event to the server-visible visit. The result is
+        evidence only: a focus other than :data:`ADC_ACTIVITY` is returned as
+        ``landed=False`` and the caller continues on the shortcut route.
+        """
+        uri, launch_tid = widget_launch_deep_link()
+        started = self._shell(
+            'am',
+            'start',
+            '-a',
+            'android.intent.action.VIEW',
+            '-d',
+            uri,
+            why='fire the synthesised widget deep link',
+        )
+        if _launch_failed(started):
+            raise DeviceError(f'the widget deep link did not start: {started.strip()}')
+        self._settle(WIDGET_LANDING_SECONDS)
+        activity = self.foreground_activity()
+        landed = _is_adc_activity(activity)
+        if landed:
+            detail = 'the widget link landed on AdcActivity'
+        elif activity is None:
+            detail = 'the widget link fired but the focused activity could not be read'
+        else:
+            detail = f'the widget link fired but the focused activity is {activity!r}, not AdcActivity'
+        return WidgetLinkResult(
+            uri=uri,
+            launch_tid=launch_tid,
+            landed=landed,
+            activity=activity,
+            detail=detail,
+        )
+
+    def foreground_activity(self) -> str | None:
+        """Read the focused component (``package/activity``), or ``None``.
+
+        Only an explicit, parseable focus is evidence. A missing key is ``None``
+        rather than an accusation that the app left the foreground. Android 15
+        on the reference tablet prints the focus summary in ``dumpsys window``
+        but not in its ``windows`` subsection, so an absent key falls back once.
+        """
+        result = self._run(('adb', '-s', self.serial, 'shell', 'dumpsys', 'window', 'windows'))
+        if result.returncode != 0:
+            raise DeviceError(f'read the focused activity: adb dumpsys window windows exited {result.returncode}')
+        component = _foreground_component(result.stdout_text)
+        if component is not None:
+            return component
+        result = self._run(('adb', '-s', self.serial, 'shell', 'dumpsys', 'window'))
+        if result.returncode != 0:
+            raise DeviceError(f'read the focused activity: adb dumpsys window exited {result.returncode}')
+        return _foreground_component(result.stdout_text)
 
     def coins_shortcut_pinned(self) -> bool | None:
         """Whether AliExpress currently has the ``Coins`` shortcut pinned.
@@ -551,11 +651,11 @@ def _keyguard_showing(output: str) -> bool:
     return False
 
 
-_FOCUS_COMPONENT = re.compile(r'\bu0\s+([A-Za-z0-9_.]+)/[A-Za-z0-9_.$]+')
+_FOCUS_COMPONENT = re.compile(r'\bu0\s+([A-Za-z0-9_.]+/[A-Za-z0-9_.$]+)')
 
 
-def _foreground_package(output: str) -> str | None:
-    """Read the current focus's package, falling back to the focused activity.
+def _foreground_component(output: str) -> str | None:
+    """Read the current focus's ``package/activity`` component.
 
     Android 15 prints e.g. ``mCurrentFocus=Window{... u0
     com.android.launcher3/...}``. The full output is intentionally parsed rather
@@ -571,6 +671,20 @@ def _foreground_package(output: str) -> str | None:
             if match is not None:
                 return match.group(1)
     return None
+
+
+def _foreground_package(output: str) -> str | None:
+    """Read the current focus's package, falling back to the focused activity."""
+    component = _foreground_component(output)
+    return None if component is None else component.partition('/')[0]
+
+
+def _is_adc_activity(component: str | None) -> bool:
+    """Whether the focused component is the app's coin-page ``AdcActivity``."""
+    if component is None:
+        return False
+    activity = component.rpartition('/')[2]
+    return activity.rsplit('.', 1)[-1] == 'AdcActivity'
 
 
 _PINNED_SHORTCUTS = re.compile(

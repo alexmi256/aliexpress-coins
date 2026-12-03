@@ -17,6 +17,7 @@ import unicodedata
 from collections.abc import Sequence
 from enum import StrEnum
 from typing import Protocol
+from uuid import uuid4
 
 from aliexpress_coins.perception.layout import (
     DEFAULT_ACTION_LABELS,
@@ -239,6 +240,28 @@ the balance unchanged in the #130 observation; this is the launcher's own
 intent, not a home-screen coordinate.
 """
 
+WIDGET_LAUNCH_DEEP_LINK = (
+    'aliexpress://goto?url=https%3A%2F%2Fm.aliexpress.com%2Fp%2Fcoin-index%2Findex.html'
+    '%3F_immersiveMode%3Dtrue%26adc_manifest%3Dcoinindex%26disableNav%3Dtrue'
+    '%26from%3Dwidget%26aewidget_status%3DsignedAndHasWaitReceiveCoins'
+    '%26bizId%3Dcoins%26widgetId%3Dwidget_coin_2x2_normal%26user_growth_scene%3Dwidget'
+    '%26aewidget_biz_version%3D1%26aewidget_widgetId%3Dwidget_coin_2x2_normal'
+    '%26aewidget_bizId%3Dcoins%26aewidget_login%3Dtrue%26aewidget_deviceLevel%3D1'
+    '%26_launchTID%3D{launch_tid}%26wh_ttid%3Dadc'
+)
+"""The synthesised intent a tap on the ``AECoin2x2NormalWidget`` sends (#205).
+
+Captured 2026-11-20 from the real widget during recon session 2 and recorded in
+``tools/session_notes_to_issues.py:53-61``. The widget's ``dat`` URL adds
+``from=widget``, ``user_growth_scene=widget`` and the ``aewidget_*`` markers to
+the coin page; that server-visible signature selected a page variant with a
+``Collect`` control and inline task rows, which a plain shortcut visit did not.
+
+The captured ``dat`` already carries a per-launch ``_launchTID``. It is a format
+placeholder here, not a literal uuid: :func:`widget_launch_deep_link` fills a
+fresh value for every fire so a run's visit can be matched to what the server saw.
+"""
+
 SURFACE_REFRESH_LIMIT = 1
 """The number of warm re-entries a route may spend on an absent surface.
 
@@ -247,6 +270,16 @@ entry into the already-rendered process populates the list. More attempts do
 not help — the roster is server-driven, so hammering the page changes nothing
 and looks like automation.
 """
+
+
+def widget_launch_deep_link(launch_tid: str | None = None) -> tuple[str, str]:
+    """Render :data:`WIDGET_LAUNCH_DEEP_LINK` with a per-launch ``_launchTID``.
+
+    Returns the URI and the id used in it. A caller may supply an id for a test
+    or a replay; a live fire omits it and gets a fresh uuid.
+    """
+    tid = str(uuid4()) if launch_tid is None else launch_tid
+    return WIDGET_LAUNCH_DEEP_LINK.format(launch_tid=tid), tid
 
 
 class Surface(StrEnum):
@@ -271,10 +304,11 @@ class Surface(StrEnum):
 class SurfaceRoute(StrEnum):
     """An entry route that can produce the task surface.
 
-    ``WIDGET`` is named because docs/05 records it as the other entry point, and
-    a future run may select it explicitly (#27). It is not fired automatically:
-    the measured recovery from an absent surface is a warm re-entry through the
-    same shortcut route, and the retry budget is one re-entry, not two routes.
+    ``SHORTCUT`` is the default entry and the only recovery route: the measured
+    recovery from an absent surface is a warm re-entry through it, and the retry
+    budget is one re-entry, not two routes. ``WIDGET`` names the additive visit
+    that :data:`WIDGET_LAUNCH_DEEP_LINK` requests once per run; it is fired by
+    the run-scoped action, never selected as a recovery route.
     """
 
     SHORTCUT = 'shortcut'
@@ -684,6 +718,7 @@ __all__ = [
     'SURPRISE_GRID_TITLE',
     'SYSTEM_UI_BOTTOM_FRACTION',
     'SYSTEM_UI_TOP_FRACTION',
+    'WIDGET_LAUNCH_DEEP_LINK',
     'RouteFirer',
     'Surface',
     'SurfaceRoute',
@@ -702,4 +737,5 @@ __all__ = [
     'is_search_results',
     'is_surprise_grid',
     'is_task_surface',
+    'widget_launch_deep_link',
 ]

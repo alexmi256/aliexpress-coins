@@ -3154,6 +3154,7 @@ def discover_roster(
     *,
     navigate: RouteFirer | None = None,
     entry_route: SurfaceRoute = SurfaceRoute.SHORTCUT,
+    after_first_navigation: Callable[[SurfaceRoute], None] | None = None,
     refresh: bool = True,
     scroll: bool = True,
     templates: TemplateStore | None = None,
@@ -3176,10 +3177,14 @@ def discover_roster(
     ``navigate`` is the flow layer's route firer. When supplied, the policy is:
 
     1. fire the shortcut route once (the app must already be started and warm);
-    2. if the surface has no usable rows, fire it **once more** and try again —
-       the measured failure is a cold-start first-load race, and a warm re-entry
-       populates the list;
-    3. if rows are still absent, return an empty roster. Its status is
+    2. call ``after_first_navigation`` immediately after that first fire, before
+       the first read, so the additive widget visit can select the page variant
+       the roster is about to read (#205). The hook runs only on the first fire,
+       never on the refresh re-entry;
+    3. if the surface has no usable rows, fire the shortcut **once more** and try
+       again — the measured failure is a cold-start first-load race, and a warm
+       re-entry populates the list;
+    4. if rows are still absent, return an empty roster. Its status is
        ``nothing available``, not an error.
 
     The budget is exactly :data:`SURFACE_REFRESH_LIMIT`. More attempts do not
@@ -3233,13 +3238,14 @@ def discover_roster(
         )
         return roster, variant
 
-    # TODO(#27): the widget-route fallback is deliberately not fired here. The
-    # launcher items were removed from the reference device, and replaying the
-    # widget intent without the widget installed is unresolved. Do not guess at
-    # that action; #27 owns the measured fallback.
+    # The widget visit is additive (#205): the caller hooks it after this first
+    # shortcut fire and before the read, so the selected layout is what the
+    # roster sees. It is not a fallback route and must not run on the refresh.
     if navigate is not None:
         navigate(entry_route)
         routes.append(entry_route)
+        if after_first_navigation is not None:
+            after_first_navigation(entry_route)
 
     roster, variant = _open()
 

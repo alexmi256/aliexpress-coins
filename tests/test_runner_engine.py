@@ -33,7 +33,14 @@ from aliexpress_coins.perception.snapshot import Snapshot, TextBox
 from aliexpress_coins.perception.state import ScreenState, classify
 from aliexpress_coins.runner import engine
 from aliexpress_coins.runner.config import RunConfig
-from aliexpress_coins.runner.device import AdbDevice, DeviceCommandResult, HygieneDevice, HygieneReport
+from aliexpress_coins.runner.device import (
+    ADC_ACTIVITY,
+    AdbDevice,
+    DeviceCommandResult,
+    HygieneDevice,
+    HygieneReport,
+    WidgetLinkResult,
+)
 from aliexpress_coins.runner.engine import EngineResult, RunContext
 from aliexpress_coins.runner.errors import (
     AppLaunchFailed,
@@ -627,6 +634,116 @@ def _events(report: RunReport) -> list[dict[str, Any]]:
         for line in report.event_log_path.read_text(encoding='utf-8').splitlines()
         if line.strip()
     ]
+
+
+def test_the_widget_link_event_is_written_once_even_when_the_hook_repeats(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    catalogue: TaskCatalogue,
+    corpus: PopupCorpus,
+) -> None:
+    frame = _boost_frame('coins_quiz')
+    roster = replace(
+        enumerate_roster(frame, catalogue, route=DiscoveryRoute.BOOST),
+        surface_variant=Surface.BOOST_PAGE,
+    )
+    context = _context(
+        tmp_path,
+        capture=_Capture(frame),
+        catalogue=catalogue,
+        corpus=corpus,
+        start_normalisation=False,
+    )
+    fired: list[str] = []
+    uri = 'aliexpress://goto?url=https%3A%2F%2Fm.aliexpress.com%2Fp%2Fcoin-index%2Findex.html'
+
+    def fire() -> WidgetLinkResult:
+        fired.append('fire')
+        return WidgetLinkResult(uri, 'launch-tid', True, ADC_ACTIVITY, 'the widget link landed on AdcActivity')
+
+    context.fire_widget_link = fire
+
+    def discover(*_args: object, **kwargs: object) -> Roster:
+        hook = cast(Callable[[SurfaceRoute], None], kwargs['after_first_navigation'])
+        # A refresh, a reset re-entry and a pass restart all route through here in
+        # production. Repeating the hook proves the run-scoped guard, not timing.
+        hook(SurfaceRoute.SHORTCUT)
+        hook(SurfaceRoute.SHORTCUT)
+        return roster
+
+    def dispatch(run: RunContext, _controller: Controller, entry: RosterEntry) -> EngineResult:
+        if entry.key is not None:
+            run.state.record(entry.key)
+        return EngineResult('completed', 'fake', 'done', True, {'key': entry.key})
+
+    monkeypatch.setattr(engine, 'discover_roster', discover)
+    monkeypatch.setattr(engine, '_dispatch_entry', dispatch)
+
+    report = engine.run_once(context)
+
+    assert fired == ['fire']
+    events = [event for event in _events(report) if event['event'] == 'widget_link_fired']
+    assert len(events) == 1
+    assert events[0]['uri'] == uri
+    assert events[0]['launch_tid'] == 'launch-tid'
+    assert events[0]['landed'] is True
+    assert report.widget_link is not None
+    summary = report.summary_path.read_text(encoding='utf-8')
+    assert '- **Widget link:** fired' in summary
+    assert 'landed on AdcActivity' in summary
+
+
+def test_a_widget_link_failure_is_logged_and_leaves_the_shortcut_route(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    catalogue: TaskCatalogue,
+    corpus: PopupCorpus,
+) -> None:
+    frame = _boost_frame('coins_quiz')
+    roster = replace(
+        enumerate_roster(frame, catalogue, route=DiscoveryRoute.BOOST),
+        surface_variant=Surface.BOOST_PAGE,
+    )
+    context = _context(
+        tmp_path,
+        capture=_Capture(frame),
+        catalogue=catalogue,
+        corpus=corpus,
+        start_normalisation=False,
+    )
+
+    def fail() -> WidgetLinkResult:
+        raise DeviceError('am start exited 1: no activity found')
+
+    context.fire_widget_link = fail
+
+    def discover(*_args: object, **kwargs: object) -> Roster:
+        hook = cast(Callable[[SurfaceRoute], None], kwargs['after_first_navigation'])
+        hook(SurfaceRoute.SHORTCUT)
+        return roster
+
+    def dispatch(run: RunContext, _controller: Controller, entry: RosterEntry) -> EngineResult:
+        if entry.key is not None:
+            run.state.record(entry.key)
+        return EngineResult('completed', 'fake', 'done', True, {'key': entry.key})
+
+    monkeypatch.setattr(engine, 'discover_roster', discover)
+    monkeypatch.setattr(engine, '_dispatch_entry', dispatch)
+
+    report = engine.run_once(context)
+
+    events = [event for event in _events(report) if event['event'] == 'widget_link_failed']
+    assert len(events) == 1
+    assert 'no activity found' in events[0]['detail']
+    assert not [event for event in _events(report) if event['event'] == 'widget_link_fired']
+    assert report.widget_link == {
+        'fired': False,
+        'landed': False,
+        'detail': 'DeviceError: am start exited 1: no activity found',
+    }
+    summary = report.summary_path.read_text(encoding='utf-8')
+    assert '- **Widget link:** failed' in summary
+    assert 'continued on the shortcut route' in summary
 
 
 def test_the_dispatch_table_covers_every_implemented_category(catalogue: TaskCatalogue) -> None:
@@ -3691,6 +3808,15 @@ def test_make_live_context_wraps_the_real_seams(
         def navigate(self, route: SurfaceRoute) -> None:
             navigated.append(route)
 
+        def fire_widget_link(self) -> WidgetLinkResult:
+            return WidgetLinkResult(
+                'aliexpress://goto?url=widget',
+                'launch-tid',
+                True,
+                ADC_ACTIVITY,
+                'the widget link landed on AdcActivity',
+            )
+
         def is_app_foreground(self) -> bool | None:
             return self.foreground
 
@@ -3753,6 +3879,8 @@ def test_make_live_context_wraps_the_real_seams(
     context.launch_shortcut()
     assert context.remove_shortcut is not None
     context.remove_shortcut()
+    assert context.fire_widget_link is not None
+    assert context.fire_widget_link().launch_tid == 'launch-tid'
     context.navigate(SurfaceRoute.SHORTCUT)
     assert navigated == [SurfaceRoute.SHORTCUT]
     assert cast(Any, context.hygiene).warm_starts == 0

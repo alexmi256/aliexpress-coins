@@ -43,8 +43,8 @@ __all__ = [
     'prune_runs',
 ]
 
-RUN_REPORT_SCHEMA = 7
-"""The on-disk schema this module reads or writes; 7 adds reset-and-retry recovery records."""
+RUN_REPORT_SCHEMA = 8
+"""The on-disk schema this module reads or writes; 8 adds the run-scoped widget visit."""
 
 _RUN_ID_PATTERN = re.compile(r'^\d{8}T\d{6}Z$')
 """The only directory names retention may delete."""
@@ -207,6 +207,7 @@ class RunReport:
         self.surface: str | None = None
         self.roster: dict[str, Any] | None = None
         self.route_error: str | None = None
+        self.widget_link: dict[str, Any] | None = None
         self.observations = 0
         self.balance_before: float | None = None
         self.balance_after: float | None = None
@@ -551,6 +552,7 @@ class RunReport:
             'surface': self.surface,
             'roster': self.roster,
             'route_error': self.route_error,
+            'widget_link': self.widget_link,
             'observations': self.observations,
             'roster_log': str(self.roster_log_path),
             'balance_before': self.balance_before,
@@ -614,6 +616,7 @@ class RunReport:
             f'- **Geometry:** {_geometry_summary(self.geometry)}',
             f'- **Surface:** {self.surface or "unknown"}',
             f'- **Route:** {_route_summary(self.roster)}',
+            f'- **Widget link:** {_widget_link_summary(self.widget_link)}',
             f'- **Roster:** {_roster_summary(self.roster)}',
             f'- **Rotation:** {_rotation_summary(self.roster)}',
             f'- **Observations:** {self.observations} (`roster.jsonl`)',
@@ -892,6 +895,19 @@ def _route_summary(roster: dict[str, Any] | None) -> str:
     taken = roster.get('routes_taken') or []
     taken_text = ', '.join(str(item) for item in taken) if taken else 'none recorded'
     return f'{route} (tried: {taken_text})'
+
+
+def _widget_link_summary(widget_link: dict[str, Any] | None) -> str:
+    """Render the additive widget visit without implying it replaced the route."""
+    if widget_link is None:
+        return 'not fired'
+    if not widget_link.get('fired', False):
+        return f'failed ({widget_link.get("detail", "unknown error")}); continued on the shortcut route'
+    uri = widget_link.get('uri', 'unknown URI')
+    if widget_link.get('landed', False):
+        return f'fired `{uri}`; landed on AdcActivity'
+    activity = widget_link.get('activity') or 'unreadable focus'
+    return f'fired `{uri}`; landed on {activity}; continued on the shortcut route'
 
 
 def _notification_summary(notification: dict[str, Any]) -> str:

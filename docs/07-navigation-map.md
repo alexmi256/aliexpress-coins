@@ -9,13 +9,17 @@ Screen graph, OCR identification markers, transitions, and stuck-state recovery 
 |---|---|---|---|
 | app icon | `am start -n com.alibaba.aliexpresshd/com.aliexpress.app.FirstActivity` | home feed (`MainActivity`) | cold start; `Welcome gifts` modal sometimes ✅ |
 | **shortcut** | `am start -a android.intent.action.VIEW -d 'aliexpress://goto?url=https%3A%2F%2Fm.aliexpress.com%2Fp%2Fcoin-index%2Findex.html'` | **coin page** (`AdcActivity`) | primary route; works with `coinsPromotion` uninstalled ✅ |
-| widget | `AECoin2x2NormalWidget` (`from=widget&…`) | coin page | captured; fallback descoped (#27) ✅ |
+| widget visit | synthesised click intent (`from=widget&aewidget_*`, fresh `_launchTID`) | coin page (`AdcActivity`) | fired once per run after the shortcut, before the first roster read; observed to render `Collect` + inline rows, not a fallback route (#205) ✅ |
 | Account tab | bottom nav `Account` → promo card | varies | rotates between coins and coupons ✅ |
 | bare `https://…/p/coin-index/` | `am start -d https://…` | blank WebView | missing `aliexpress://goto?url=` wrapper ❌ |
 
 **Warm-start ordering rule (2026-11-20):** the shortcut intent is a navigation command, not a launch
 command — `force-stop` → intent gave an **empty** boost page (4/4), whereas `FirstActivity` + ~10 s
 settle → intent (2/2) and warm app → intent (3/3) gave a **populated** list.
+
+The run's first entry is the shortcut followed by the additive widget visit (#205). Both fire on the
+warm app before the first roster read, and the widget intent is last so its layout is what the read
+sees. Recovery resets, re-entries and later passes use only the shortcut route.
 
 ## 2. Screen graph
 
@@ -125,4 +129,6 @@ coordinates, scroll distances, and unscaled crops do not (modal close fraction d
 | swallowed tap | 36×60 thumbnail MAD `≈ 0.00–0.01` (page swap `0.19–0.40`) | one bounded retry (2 attempts total) on re-verified unchanged frame |
 | vanished task row | label missing on fresh capture at tap time | report `no longer available`; never tap stale coordinates. After a reset the fresh row is re-read, so a gone/claimed row is `already_done` rather than a second tap (#168) |
 
-Widget-route fallback is descoped (#27); open map questions live in [`05-app-knowledge.md`](05-app-knowledge.md) §8.
+The widget visit is an additive once-per-run entry, not a fallback or recovery route (#205); it lands
+on `AdcActivity`, and a failure leaves the run on the shortcut route. Open map questions live in
+[`05-app-knowledge.md`](05-app-knowledge.md) §8.
