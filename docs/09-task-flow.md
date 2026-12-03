@@ -137,7 +137,8 @@ stateDiagram-v2
     Executor --> Verify : executor result
     Verify --> Reset : retryable failure (#168)
     Reset --> Retry : fresh row still claimable
-    Reset --> RowTerminal : row claimed/gone, or reset failed
+    Reset --> RowTerminal : row claimed/gone
+    Reset --> Abort : reset still_failed (engine.py:3408-3431)
     Retry --> Verify : retried result
     Verify --> Blacklist : attempts reached AECOINS_MAX_TASK_ATTEMPTS
     Verify --> RowTerminal : no tap, non-retryable, daily limit
@@ -300,9 +301,10 @@ stateDiagram-v2
     state "Return via shortcut route (quiz.py:936-976)" as Return
     state "Verify row or result page (quiz.py:1034-1125)" as Verify
     state "Completed: row_gone / result_page / result_reward / interstitial (quiz.py:978-1032, 1084-1125)" as Done
+    state "Skipped: daily_limit / row_vanished / row_complete; no action billed (quiz.py:455-468, 557-573)" as Skipped
     state "Failed exit: question_not_arrived / options_not_found / result_not_arrived / go_back_not_found / exit_not_reached / return_failed (quiz.py:642-674, 681-713, 756-788, 827-859, 891-923, 952-976)" as Failed
     [*] --> Idle
-    Idle --> Done : daily_limit
+    Idle --> Skipped : daily_limit / row_vanished / row_complete
     Idle --> Open : under limit
     Open --> Question : GO tapped
     Question --> Options : question arrived
@@ -321,6 +323,7 @@ stateDiagram-v2
     Verify --> Done : positive proof
     Verify --> Failed : no observation
     Done --> [*]
+    Skipped --> [*] : row still claimable / already accounted for
     Failed --> [*] : task_unverified or terminal verification
 ```
 
@@ -342,13 +345,14 @@ stateDiagram-v2
     state "Return via shortcut route (browse.py:1483-1523)" as Return
     state "Verify badge advanced or row gone (browse.py:1625-1689)" as Verify
     state "Completed this round; repeatable if below 6 (browse.py:1690-1716)" as Done
+    state "Skipped: daily_limit / row_vanished / row_complete; no action billed (browse.py:1077-1088, 1256-1274)" as Skipped
     state "Failed: progress_unchanged / chip_not_cleared / return_failed / foreground_lost (browse.py:1500-1523, 1563-1599, 1718-1741)" as Failed
     state "Surface incomplete: page never rendered, no attempt billed (browse.py:1524-1561)" as Incomplete
     [*] --> Idle
-    Idle --> Done : daily_limit
+    Idle --> Skipped : daily_limit
     Idle --> Find : under limit
     Find --> Open : row + action
-    Find --> Failed : row_vanished / row_complete
+    Find --> Skipped : row_vanished / row_complete
     Open --> Arrival : GO accepted
     Arrival --> Chip : destination arrived
     Arrival --> Failed : task_surface_unavailable / foreground loss
@@ -362,6 +366,7 @@ stateDiagram-v2
     Verify --> Failed : progress_unchanged
     Done --> Find : another round below max_per_run
     Done --> [*]
+    Skipped --> [*] : row still claimable / already accounted for
     Failed --> [*] : task_unverified
     Incomplete --> [*] : family still claimable, night stays open (#202)
 ```
@@ -391,10 +396,11 @@ stateDiagram-v2
     state "Return via shortcut route (surprise.py:1326-1341)" as Return
     state "Recheck row badge; counter is primary proof (surprise.py:1364-1406)" as Verify
     state "Completed: counter_complete (surprise.py:1408-1432)" as Done
+    state "Skipped: daily_limit / row_vanished / row_complete; no action billed (surprise.py:961-972, 1070-1093)" as Skipped
     state "Failed exits: grid_not_arrived / counter_unreadable / next_round_not_arrived / progress_unchanged (surprise.py:1156-1207, 1294-1324, 1434-1453)" as Failed
     state "Lost grid: re-enter shortcut/boost, bounded (surprise.py:2078-2156)" as Lost
     [*] --> Idle
-    Idle --> Done : daily_limit
+    Idle --> Skipped : daily_limit / row_vanished / row_complete
     Idle --> Open : under limit
     Open --> Counter : grid arrived
     Open --> Failed : grid_not_arrived
@@ -414,6 +420,7 @@ stateDiagram-v2
     Verify --> Failed : progress_unchanged
     Done --> Open : another round below max_per_run
     Done --> [*]
+    Skipped --> [*] : row still claimable / already accounted for
     Failed --> [*] : task_unverified / blacklist after attempts
 ```
 
@@ -439,9 +446,10 @@ stateDiagram-v2
     state "Re-open boost list and await badge (search.py:870-896)" as Badge
     state "Badge advanced: record round (search.py:898-922)" as Advanced
     state "Completed: 2/2 or final row gone (search.py:924-947, 1000-1062)" as Done
+    state "Skipped: daily_limit / row_vanished / row_complete; no action billed (search.py:425-435, 531-555)" as Skipped
     state "Failed exits: landing_not_arrived / search_field_not_found / results_not_reached / progress_unchanged / return_failed (search.py:665-726, 800-829, 949-998, 1017-1036)" as Failed
     [*] --> Idle
-    Idle --> Done : daily_limit / row complete
+    Idle --> Skipped : daily_limit / row_vanished / row_complete
     Idle --> Landing : round remains
     Landing --> Field : landing arrived
     Landing --> Failed : landing_not_arrived
@@ -457,6 +465,7 @@ stateDiagram-v2
     Advanced --> Landing : another round
     Advanced --> Done : badge complete
     Done --> [*]
+    Skipped --> [*] : row still claimable / already accounted for
     Failed --> [*] : task_unverified
 ```
 
@@ -477,10 +486,12 @@ stateDiagram-v2
     state "Verify populated sheet (browse.py:1625-1689)" as Verify
     state "One re-entry when the first read is unchanged (browse.py:2225-2248)" as Refresh
     state "Completed: row_gone / row_claimed (browse.py:1690-1716)" as Done
+    state "Skipped: daily_limit / row_vanished / row_complete; no action billed (browse.py:1077-1088, 1256-1274)" as Skipped
     state "Failed: progress_unchanged / no_change / return_failed (browse.py:1500-1523, 1718-1741)" as Failed
     [*] --> Idle
-    Idle --> Done : daily_limit
+    Idle --> Skipped : daily_limit
     Idle --> Open : under limit
+    Open --> Skipped : row_vanished / row_complete
     Open --> Chip : destination arrived
     Chip --> Return : chip cleared or absent
     Return --> Verify : coins page proved
@@ -489,6 +500,7 @@ stateDiagram-v2
     Refresh --> Verify
     Verify --> Failed : still unchanged
     Done --> [*]
+    Skipped --> [*]
     Failed --> [*]
 ```
 
@@ -510,15 +522,18 @@ stateDiagram-v2
     state "Wait dwell / countdown; return via shortcut (browse.py:1369-1523)" as Return
     state "Verify row: claimed badge or live GO (browse.py:1625-1689)" as Verify
     state "Completed: row_gone / row_claimed (browse.py:1690-1716; engine.py:1684-1701)" as Done
+    state "Skipped: daily_limit / row_vanished / row_complete; no action billed (browse.py:1077-1088, 1256-1274)" as Skipped
     state "Failed: no_change / unexpected_screen / progress_unchanged (browse.py:1718-1741)" as Failed
     [*] --> Idle
-    Idle --> Done : daily_limit
+    Idle --> Skipped : daily_limit
     Idle --> Event : under limit
+    Event --> Skipped : row_vanished / row_complete
     Event --> Return : landing reached or dwell bound
     Return --> Verify : coins page proved
     Verify --> Done : row claimed or gone
     Verify --> Failed : row still offers live GO
     Done --> [*]
+    Skipped --> [*]
     Failed --> [*] : task_unverified, claimable next run
 ```
 
@@ -541,11 +556,13 @@ stateDiagram-v2
     state "Verify row + chip state (browse.py:1625-1689)" as Verify
     state "One re-entry when the first read is unchanged (browse.py:2225-2248)" as Refresh
     state "Completed: row_gone and chip cleared (browse.py:1690-1716)" as Done
+    state "Skipped: daily_limit / row_vanished / row_complete; no action billed (browse.py:1077-1088, 1256-1274)" as Skipped
     state "Chip not cleared: rotation, not completion (browse.py:1676-1688)" as Rotated
     state "Failed: no_change / no_observation / return_failed (browse.py:1500-1523, 1718-1741)" as Failed
     [*] --> Idle
-    Idle --> Done : daily_limit
+    Idle --> Skipped : daily_limit
     Idle --> Open : under limit
+    Open --> Skipped : row_vanished / row_complete
     Open --> Chip : Recently viewed page
     Chip --> Return : chip cleared or absent
     Return --> Verify : coins page proved
@@ -555,6 +572,7 @@ stateDiagram-v2
     Refresh --> Verify
     Verify --> Failed : still unchanged
     Done --> [*]
+    Skipped --> [*] : row still claimable / already accounted for
     Rotated --> [*]
     Failed --> [*]
 ```
@@ -580,17 +598,23 @@ stateDiagram-v2
     state "Launch created/reused shortcut intent (shortcut.py:799-841)" as Launch
     state "Wait for coin page; one reload if needed (shortcut.py:843-901)" as Return
     state "Verify readable +1 (shortcut.py:870-901, 520-560)" as Verify
-    state "Remove created shortcut; completed balance_delta (shortcut.py:517, 520-560)" as Done
-    state "Failed exits: row_vanished / balance_unreadable_before / row_not_settled / shortcut_sheet_absent / shortcut_sheet_no_create / shortcut_creation_uncertain / shortcut_launch_failed / launcher_shortcut_not_found / foreground_lost_after_action / return_to_coins_page_failed / balance_unreadable_after (shortcut.py:382-408, 436-451, 476-490, 604-661, 720-841, 903-954)" as Failed
+    state "No sheet: return to coin page and read balance (shortcut.py:604-618)" as NoSheet
+    state "Completed: balance_delta; remove a created shortcut if any (shortcut.py:517, 520-560, 618-635)" as Done
+    state "Skipped: daily_limit / row_vanished; no action billed (shortcut.py:281-292, 382-398)" as Skipped
+    state "Failed exits: balance_unreadable_before / row_not_settled / shortcut_sheet_absent / shortcut_sheet_no_create / shortcut_creation_uncertain / shortcut_launch_failed / launcher_shortcut_not_found / foreground_lost_after_action / return_to_coins_page_failed / balance_unreadable_after (shortcut.py:436-451, 476-490, 604-661, 720-841, 903-954)" as Failed
     [*] --> Idle
-    Idle --> Done : daily_limit
+    Idle --> Skipped : daily_limit
     Idle --> Find : under limit
     Find --> Settled : row found
-    Find --> Failed : row_vanished / surface failure
+    Find --> Skipped : row_vanished
+    Find --> Failed : surface failure
     Settled --> GO : action settled
     Settled --> Failed : row_not_settled
     GO --> Create : sheet appeared
-    GO --> Failed : shortcut_sheet_absent
+    GO --> NoSheet : no sheet appeared
+    NoSheet --> Done : bright +1 (balance_delta)
+    NoSheet --> Failed : balance_unreadable_after
+    NoSheet --> Failed : shortcut_sheet_absent
     Create --> Launch : pin created/reused/confirmed
     Create --> Failed : shortcut_sheet_no_create / creation_uncertain
     Launch --> Return : intent fired or home tap
@@ -600,6 +624,7 @@ stateDiagram-v2
     Verify --> Done : bright +1
     Verify --> Failed : balance_unreadable_after / shortcut_sheet_no_credit
     Done --> [*]
+    Skipped --> [*] : row still claimable / already accounted for
     Failed --> [*] : task_unverified; cleanup still runs
 ```
 
@@ -624,10 +649,11 @@ stateDiagram-v2
     state "OS settings: stop without toggling (notifications.py:640-668, 1311-1312)" as Settings
     state "Verify row / permission probe (notifications.py:929-1068)" as Verify
     state "Completed: row evidence or permission_granted (notifications.py:1035-1068)" as Done
+    state "Skipped: daily_limit; no capture, no dialog (notifications.py:556-568)" as Skipped
     state "Terminal: permission_denied / routed_to_settings (notifications.py:640-668, 700-729, 897-927, 999-1033)" as Terminal
     state "Failed: grant_not_observed / no_change / return_failed (notifications.py:969-1099)" as Failed
     [*] --> Idle
-    Idle --> Done : daily_limit
+    Idle --> Skipped : daily_limit
     Idle --> Classify : under limit
     Classify --> Settings : already on OS settings
     Classify --> AppPrompt : pre-prompt already visible
@@ -640,11 +666,13 @@ stateDiagram-v2
     AppPrompt --> Dialog : Enable all tapped
     AppPrompt --> Terminal : deny
     Dialog --> Verify : Allow tapped
-    Dialog --> Terminal : denied / grant did not take
+    Dialog --> Terminal : denied
+    Dialog --> Failed : grant did not take (grant_not_observed)
     Settings --> Terminal : routed_to_settings
     Verify --> Done : row or permission proves it
     Verify --> Failed : grant_not_observed / no change
     Done --> [*]
+    Skipped --> [*] : daily limit, row untouched
     Terminal --> [*] : terminal, recorded
     Failed --> [*] : task_unverified
 ```
@@ -665,23 +693,25 @@ is not a fallback route, and a failure leaves the run on the shortcut route
 
 ```mermaid
 stateDiagram-v2
-    state "Row seen: category widget has no executor (engine.py:4331-4339)" as Row
+    state "First shortcut fired (discovery.py:3244-3248)" as FirstShortcut
     state "Once-per-run flag set before the fire (engine.py:1083-1086)" as Once
     state "Fire synthesised widget deep link (surface.py:243-282; device.py:345-365)" as Fire
     state "Landed on AdcActivity (device.py:366-379)" as Landed
     state "Fallback: stay on shortcut route, never abort (engine.py:1105-1107)" as Fallback
     state "Read the following roster (engine.py:1193-1198)" as Read
+    state "Row seen: category widget has no executor (engine.py:4331-4339)" as Row
     state "Row terminal: no executor, reported skipped (engine.py:4331-4339)" as Terminal
-    [*] --> Row
-    Row --> Terminal : no executor
-    Row --> Once : first shortcut fire
+    [*] --> FirstShortcut
+    FirstShortcut --> Once : first shortcut fire
     Once --> Fire : flag was false
     Fire --> Landed : AdcActivity
     Fire --> Fallback : fire failed / not AdcActivity
     Landed --> Read
     Fallback --> Read
-    Terminal --> [*]
     Read --> [*] : visit is evidence only
+    [*] --> Row
+    Row --> Terminal : no executor
+    Terminal --> [*]
 ```
 
 ❓ Whether the visit ever credits the row is still unresolved; the live evidence is a single
@@ -792,12 +822,12 @@ decision (no `Night:` record), **open** means the task/day stays claimable for a
 
 | recovery | what triggers it | what the run does next | blocks the night? | implementation |
 |---|---|---|---|---|
-| reset to known-good (#168) | retryable task failure; start frame not a coins page; day-boundary reload | bounded shortcut return (3 entries), require settled coins page, re-observe, retry once only if the fresh row still has a claimable action | no by itself; open if retry fails | `runner/engine.py:3203-3342`, trigger `3171-3189`, task retry `3381-3501`, start `5551-5598` |
+| reset to known-good (#168) | retryable task failure; start frame not a coins page; day-boundary reload | bounded shortcut return (3 entries), require settled coins page, re-observe, retry once only if the fresh row still has a claimable action | a row-level retry failure keeps the night open; a reset that cannot reach the coins page records `still_failed` and aborts the run | `runner/engine.py:3203-3342`, trigger `3171-3189`, task retry `3381-3501`, reset abort `3408-3431`, start `5551-5598` |
 | surface restart | pass finds an unknown/empty/lost/incomplete surface | fire the shortcut, re-read the best surface, record `RecoveryRecord`; one idle pass tolerated | no; open if still unreadable | `runner/engine.py:3893-3932`, `3944-3963`, `4117-4159` |
 | warm re-entry | boost sheet is the documented empty load fault | fire the shortcut once more and re-read; never report an empty day | no | `tasks/discovery.py:3252-3262`; empty-day contradiction `runner/engine.py:1200-1238` |
 | inline fallback | boost route timed out, but the current frame is a readable task surface | enumerate that surface, record `route_error`, continue; a non-surface frame stays empty/open | open if the roster is incomplete | `runner/engine.py:2686-2729`; `tasks/discovery.py:3149-3270` |
 | coverage sample (#149/#165) | no dispatchable row remains but the union does not yet cover every claimable family | fire the shortcut, absorb one fresh sample, repeat until covered or the no-growth bound; `sample_bound_mid_growth` is named separately | open while a claimable family is unseen | `runner/engine.py:1502-1547`, `369-563`; `docs/05-app-knowledge.md` §4d |
-| warm start on foreground loss | browse destination is a launcher/non-app surface | record the loss, warm-start `FirstActivity`, return through the shortcut, fail `foreground_lost_after_action`; never claim completion | open (task failed) | `tasks/browse.py:1467-1481`, `1563-1599`; `runner/device.py:292-302` |
+| warm start on foreground loss | browse destination is a launcher/non-app surface, before or after the GO press | record the loss, warm-start `FirstActivity`, return through the shortcut, fail `foreground_lost_pre_action` when no tap was issued or `foreground_lost_after_action` after a tap; never claim completion | open (task failed) | `tasks/browse.py:1467-1481`, `1563-1599`; `runner/device.py:292-302` |
 | blacklist | a task failed `AECOINS_MAX_TASK_ATTEMPTS` times (default 2) | skip the row until the next local day, name it in `Skipped` and the report; rest of roster continues | open — retryable failures keep the day open | `runner/engine.py:1763-1786`, `4209-4249` |
 | abort | `dangerous_control`, `balance_decreased`, unrecoverable `unexpected_screen`, device/account/control fault | `RunAborted` propagates through executor/cleanup; safety guard disarms after the first abort; write abort frame and report | yes — run stops, no night decision | `runner/engine.py:1916-1931`, `1982-1997`; `runner/safety.py:81, 149-151` |
 | budget stop | wall clock, task cap or pass cap | stop the walk, record `budget_exhausted`, write skipped rows with the bound, still return to coins and report | no; open if work remains | `runner/engine.py:1397-1412`, `1449-1453`, `1548-1562`, `1640-1659` |
