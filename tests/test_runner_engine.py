@@ -746,6 +746,61 @@ def test_a_widget_link_failure_is_logged_and_leaves_the_shortcut_route(
     assert 'continued on the shortcut route' in summary
 
 
+def test_a_widget_link_that_lands_off_target_refires_the_shortcut_route(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    catalogue: TaskCatalogue,
+    corpus: PopupCorpus,
+) -> None:
+    frame = _boost_frame('coins_quiz')
+    roster = replace(
+        enumerate_roster(frame, catalogue, route=DiscoveryRoute.BOOST),
+        surface_variant=Surface.BOOST_PAGE,
+    )
+    context = _context(
+        tmp_path,
+        capture=_Capture(frame),
+        catalogue=catalogue,
+        corpus=corpus,
+        start_normalisation=False,
+    )
+
+    def fire() -> WidgetLinkResult:
+        return WidgetLinkResult(
+            'aliexpress://goto?url=widget',
+            'launch-tid',
+            False,
+            'com.example.OtherActivity',
+            'the widget link fired but the focused activity is not AdcActivity',
+        )
+
+    context.fire_widget_link = fire
+
+    def discover(_controller: Controller, *_args: object, **kwargs: object) -> Roster:
+        context.navigate(SurfaceRoute.SHORTCUT)
+        hook = cast(Callable[[SurfaceRoute], None], kwargs['after_first_navigation'])
+        hook(SurfaceRoute.SHORTCUT)
+        return roster
+
+    def dispatch(run: RunContext, _controller: Controller, entry: RosterEntry) -> EngineResult:
+        if entry.key is not None:
+            run.state.record(entry.key)
+        return EngineResult('completed', 'fake', 'done', True, {'key': entry.key})
+
+    monkeypatch.setattr(engine, 'discover_roster', discover)
+    monkeypatch.setattr(engine, '_dispatch_entry', dispatch)
+    assert isinstance(context.navigate, _Navigate)
+
+    report = engine.run_once(context)
+
+    assert context.navigate.routes[:2] == [SurfaceRoute.SHORTCUT, SurfaceRoute.SHORTCUT]
+    events = [event for event in _events(report) if event['event'] == 'widget_link_fired']
+    assert len(events) == 1
+    assert events[0]['landed'] is False
+    assert report.widget_link is not None
+    assert report.widget_link['landed'] is False
+
+
 def test_the_dispatch_table_covers_every_implemented_category(catalogue: TaskCatalogue) -> None:
     assert set(engine.DISPATCH_TABLE) == {
         TaskCategory.SIGN_IN,
@@ -2264,6 +2319,123 @@ def test_a_dry_run_may_fire_the_shortcut_route_but_still_taps_nothing(
     assert [step['key'] for step in report.plan['steps']] == ['coins_quiz']
     assert context.controller.tap_count == 0
     assert device.taps == []
+
+
+def test_a_dry_run_fires_the_widget_visit_once_before_planning(
+    tmp_path: Path,
+    catalogue: TaskCatalogue,
+    corpus: PopupCorpus,
+) -> None:
+    context = _context(
+        tmp_path,
+        capture=_Capture(_home_frame(), _coin_task_frame()),
+        catalogue=catalogue,
+        corpus=corpus,
+    )
+    context.config = replace(context.config, dry_run=True)
+    device = _RecordingDevice()
+    context.controller = Controller.from_frame(device, _home_frame(), rng=random.Random(0))
+    fired: list[str] = []
+
+    def fire() -> WidgetLinkResult:
+        fired.append('fire')
+        return WidgetLinkResult(
+            'aliexpress://goto?url=widget',
+            'launch-tid',
+            True,
+            ADC_ACTIVITY,
+            'the widget link landed on AdcActivity',
+        )
+
+    context.fire_widget_link = fire
+    assert isinstance(context.navigate, _Navigate)
+
+    report = engine.run_once(context)
+
+    assert context.navigate.routes == [SurfaceRoute.SHORTCUT]
+    assert fired == ['fire']
+    events = [event for event in _events(report) if event['event'] == 'widget_link_fired']
+    assert len(events) == 1
+    assert events[0]['launch_tid'] == 'launch-tid'
+    assert report.status is RunStatus.PLANNED
+    assert report.plan is not None
+    assert [step['key'] for step in report.plan['steps']] == ['coins_quiz']
+    assert context.controller.tap_count == 0
+    assert device.taps == []
+
+
+def test_a_dry_run_already_on_the_coin_page_still_fires_the_widget_visit(
+    tmp_path: Path,
+    catalogue: TaskCatalogue,
+    corpus: PopupCorpus,
+) -> None:
+    frame = _coin_task_frame()
+    context = _context(
+        tmp_path,
+        capture=_Capture(frame),
+        catalogue=catalogue,
+        corpus=corpus,
+    )
+    context.config = replace(context.config, dry_run=True)
+    context.controller = Controller.from_frame(_RecordingDevice(), frame, rng=random.Random(0))
+    fired: list[str] = []
+
+    def fire() -> WidgetLinkResult:
+        fired.append('fire')
+        return WidgetLinkResult(
+            'aliexpress://goto?url=widget',
+            'launch-tid',
+            True,
+            ADC_ACTIVITY,
+            'the widget link landed on AdcActivity',
+        )
+
+    context.fire_widget_link = fire
+    assert isinstance(context.navigate, _Navigate)
+
+    report = engine.run_once(context)
+
+    assert context.navigate.routes == []
+    assert fired == ['fire']
+    assert len([event for event in _events(report) if event['event'] == 'widget_link_fired']) == 1
+    assert report.status is RunStatus.PLANNED
+    assert report.plan is not None
+    assert [step['key'] for step in report.plan['steps']] == ['coins_quiz']
+
+
+def test_a_dry_run_on_a_non_task_surface_fires_the_widget_before_planning(
+    tmp_path: Path,
+    catalogue: TaskCatalogue,
+    corpus: PopupCorpus,
+) -> None:
+    context = _context(
+        tmp_path,
+        capture=_Capture(_coin_store_frame(), _coin_frame()),
+        catalogue=catalogue,
+        corpus=corpus,
+    )
+    context.config = replace(context.config, dry_run=True)
+    context.controller = Controller.from_frame(_RecordingDevice(), _coin_store_frame(), rng=random.Random(0))
+    fired: list[str] = []
+
+    def fire() -> WidgetLinkResult:
+        fired.append('fire')
+        return WidgetLinkResult(
+            'aliexpress://goto?url=widget',
+            'launch-tid',
+            True,
+            ADC_ACTIVITY,
+            'the widget link landed on AdcActivity',
+        )
+
+    context.fire_widget_link = fire
+    assert isinstance(context.navigate, _Navigate)
+
+    report = engine.run_once(context)
+
+    assert context.navigate.routes == []
+    assert fired == ['fire']
+    assert len([event for event in _events(report) if event['event'] == 'widget_link_fired']) == 1
 
 
 def test_a_dry_run_that_cannot_read_the_coins_page_fails_with_a_named_reason(

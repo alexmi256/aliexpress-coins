@@ -1071,15 +1071,17 @@ def run_once(
 
     widget_link_attempted = False
 
-    def fire_widget_link_once(route: SurfaceRoute) -> None:
+    def fire_widget_link_once(route: SurfaceRoute | None = None) -> None:
         """Fire the additive widget visit after the first shortcut, once a run.
 
         The flag lives for the whole ``run_once`` call, so refresh re-entries,
-        recovery resets, surface restarts and retries cannot fire it again. Any
-        failure is logged and leaves the run on the shortcut route (#205).
+        recovery resets, surface restarts and retries cannot fire it again. A
+        dry run calls it without a route because it may already be on the coin
+        page. Any failure is logged and leaves the run on the shortcut route
+        (#205).
         """
         nonlocal widget_link_attempted
-        if widget_link_attempted or route is not SurfaceRoute.SHORTCUT:
+        if widget_link_attempted or (route is not None and route is not SurfaceRoute.SHORTCUT):
             return
         widget_link_attempted = True
         fire = context.fire_widget_link
@@ -1102,6 +1104,7 @@ def run_once(
         )
         if not link.landed:
             log.warning('%s', _event('widget_link_fallback', detail=link.detail))
+            context.navigate(SurfaceRoute.SHORTCUT)
 
     safety = context.safety if context.safety is not None else SafetyGuard(catalogue=context.catalogue)
     context.safety = safety
@@ -1135,7 +1138,16 @@ def run_once(
         frame = _capture(context.capture)
         _guard_signed_in(context, frame)
         if context.config.dry_run:
-            _plan_dry_run(context, report, frame, gate, log, task_budget=task_budget, budget_seconds=budget)
+            _plan_dry_run(
+                context,
+                report,
+                frame,
+                gate,
+                log,
+                task_budget=task_budget,
+                budget_seconds=budget,
+                fire_widget_link=fire_widget_link_once if context.fire_widget_link is not None else None,
+            )
             status = report.status
             detail = report.detail or 'dry run planned no tasks'
         else:
@@ -2077,12 +2089,16 @@ def _plan_dry_run(
     *,
     task_budget: TaskBudget,
     budget_seconds: float,
+    fire_widget_link: Callable[[], None] | None = None,
 ) -> None:
     """Plan the night from the settled visible surface without tapping.
 
     The route may be fired to reach the coins page (an ``am start``, not an
     in-app tap), then the same :func:`wait_for_coin_page` a live run uses must
-    see the page stop loading before the roster is enumerated. A recognized
+    see the page stop loading before the roster is enumerated. A dry run also
+    fires the additive widget visit once before its settled read (#205), either
+    after the shortcut it takes or in place when it is already on a coin page.
+    A recognized
     task surface with missing rows also waits for frame stability and performs
     a bounded re-read of the actual row set. Those are the #19 primitives behind
     #76/#120: classifying a partial render once and calling the resulting zero
@@ -2121,6 +2137,8 @@ def _plan_dry_run(
             report.plan_note = settle_note
             return False
         routes.append(SurfaceRoute.SHORTCUT)
+        if fire_widget_link is not None:
+            fire_widget_link()
         return True
 
     def settle(*, await_page: bool) -> None:
@@ -2274,11 +2292,21 @@ def _plan_dry_run(
         # The probe can arrive directly on a boost page whose header and titles
         # rendered before its controls, or with only the first row painted.
         # Settle that page in place instead of reporting the first partial frame
-        # or needlessly re-navigating.
-        settle(await_page=False)
+        # or needlessly re-navigating. The widget visit is additive, so it is
+        # fired here before the plan's first settled read (#205).
+        if fire_widget_link is not None:
+            fire_widget_link()
+            settle(await_page=True)
+        else:
+            settle(await_page=False)
         roster = read_roster()
     else:
-        roster = initial_roster
+        if fire_widget_link is not None:
+            fire_widget_link()
+            settle(await_page=True)
+            roster = read_roster()
+        else:
+            roster = initial_roster
 
     if surface in (Surface.ROWS_ABSENT, Surface.ROWS_PRESENT, Surface.INLINE_SUMMARY, Surface.BOOST_PAGE):
         roster = confirm_roster(roster)

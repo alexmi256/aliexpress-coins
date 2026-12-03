@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
@@ -23,6 +24,7 @@ from aliexpress_coins.perception.errors import SnapshotError, StateTimeout
 from aliexpress_coins.perception.ocr import RapidOcrEngine
 from aliexpress_coins.perception.snapshot import Snapshot
 from aliexpress_coins.runner import engine
+from aliexpress_coins.runner.device import ADC_ACTIVITY, WidgetLinkResult
 from aliexpress_coins.runner.engine import EngineResult, ResetResult, RunContext
 from aliexpress_coins.runner.errors import RunInterrupted
 from aliexpress_coins.runner.failures import FailureCode, failure
@@ -229,6 +231,86 @@ def test_a_dispatch_failure_resets_reobserves_and_completes_on_the_retry(
     assert recovery.outcome == 'recovered'
     assert recovery.retry is not None
     assert recovery.retry['outcome'] == 'completed'
+
+
+def test_a_reset_retry_and_later_passes_fire_the_widget_visit_only_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    catalogue: TaskCatalogue,
+    corpus: Any,
+    full_roster: Roster,
+) -> None:
+    wanted = ('coins_quiz', 'surprise_items')
+    roster = replace(full_roster, entries=tuple(_entry(full_roster, key) for key in wanted))
+    frame = _boost_frame(*wanted)
+    good = _coin_frame()
+
+    def discover(_controller: Controller, *_args: object, **kwargs: object) -> Roster:
+        hook = cast(Callable[[SurfaceRoute], None], kwargs['after_first_navigation'])
+        hook(SurfaceRoute.SHORTCUT)
+        return roster
+
+    monkeypatch.setattr(engine, 'discover_roster', discover)
+    resets: list[str] = []
+
+    def reset(
+        _context: RunContext,
+        _controller: Controller,
+        *,
+        trigger: str,
+        on_dismiss: Any = None,
+    ) -> ResetResult:
+        del on_dismiss
+        resets.append(trigger)
+        return _recovered_reset(good)
+
+    monkeypatch.setattr(engine, '_reset_to_known_good', reset)
+    context = _context(
+        tmp_path,
+        capture=_Capture(frame),
+        catalogue=catalogue,
+        corpus=corpus,
+        start_normalisation=False,
+    )
+    fired: list[str] = []
+
+    def fire() -> WidgetLinkResult:
+        fired.append('fire')
+        return WidgetLinkResult(
+            'aliexpress://goto?url=widget',
+            'launch-tid',
+            True,
+            ADC_ACTIVITY,
+            'the widget link landed on AdcActivity',
+        )
+
+    context.fire_widget_link = fire
+    attempts: list[str] = []
+    _seed_other_families(context, catalogue, roster)
+
+    def dispatch(current: RunContext, _controller: Controller, entry: RosterEntry) -> EngineResult:
+        attempts.append(entry.key or '')
+        if len(attempts) == 1:
+            return EngineResult(
+                'failed',
+                'return_failed',
+                'BACK did not return to the grid; no completion was recorded',
+                False,
+                {'key': entry.key},
+                failure=failure(FailureCode.TASK_UNVERIFIED, detail='misrouted BACK'),
+            )
+        current.state.record(entry.key or '')
+        return EngineResult('completed', 'progress_badge', 'the round moved', True, {'key': entry.key})
+
+    monkeypatch.setattr(engine, '_dispatch_entry', dispatch)
+
+    report = engine.run_once(context)
+
+    events = [json.loads(line) for line in report.event_log_path.read_text(encoding='utf-8').splitlines()]
+    assert fired == ['fire']
+    assert resets == ['return_failed']
+    assert report.passes > 1
+    assert len([event for event in events if event['event'] == 'widget_link_fired']) == 1
 
 
 def test_a_reset_retry_counts_against_the_dispatch_cap(
