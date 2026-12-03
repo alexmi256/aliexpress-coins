@@ -388,6 +388,52 @@ def test_an_unreadable_pinned_shortcut_dump_is_not_an_absence() -> None:
     assert device.coins_shortcut_pinned() is None
 
 
+_WIDGET_PROVIDER = (
+    'ProviderId{user:0, app:10241, cmp:ComponentInfo{com.alibaba.aliexpresshd/'
+    'com.aliexpress.module.widget.widget.AECoin2x2NormalWidget}}'
+)
+_OTHER_PROVIDER = (
+    'ProviderId{user:0, app:10177, cmp:ComponentInfo{com.android.deskclock/'
+    'com.android.alarmclock.DigitalAppWidgetProvider}}'
+)
+
+
+@pytest.mark.parametrize(
+    ('dump', 'expected'),
+    [
+        (
+            'Providers:\n  [0] provider ' + _WIDGET_PROVIDER + '\n\nWidgets:\n',
+            None,
+        ),
+        (
+            'Providers:\n  [0] provider ' + _WIDGET_PROVIDER + '\n\nWidgets:\n'
+            '  [0] id=3\n    host=HostId{user:0, app:10186, hostId:1024, pkg:com.android.launcher3}\n'
+            '    provider=' + _OTHER_PROVIDER + '\n\nHosts:\n',
+            False,
+        ),
+        (
+            'Providers:\n  [0] provider ' + _WIDGET_PROVIDER + '\n\nWidgets:\n'
+            '  [0] id=5\n    host=HostId{user:0, app:10186, hostId:1024, pkg:com.android.launcher3}\n'
+            '    provider=' + _WIDGET_PROVIDER + '\n\nHosts:\n',
+            True,
+        ),
+        ('', None),
+    ],
+)
+def test_the_bound_widget_probe_reads_only_the_widgets_section(dump: str, expected: bool | None) -> None:
+    runner = ScriptedAdbRunner(_ok(dump))
+    device = AdbDevice('usb-serial', runner=runner)
+
+    assert device.coins_widget_present() is expected
+    assert runner.calls == [('adb', '-s', 'usb-serial', 'shell', 'dumpsys', 'appwidget')]
+
+
+def test_an_unreadable_bound_widget_dump_is_not_an_absence() -> None:
+    device = AdbDevice('usb-serial', runner=ScriptedAdbRunner(_fail('dumpsys failed')))
+
+    assert device.coins_widget_present() is None
+
+
 def test_launching_the_coins_shortcut_fires_its_persisted_intent() -> None:
     runner = ScriptedAdbRunner(_ok('Starting: Intent'))
     device = AdbDevice('usb-serial', runner=runner)

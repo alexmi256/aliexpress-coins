@@ -2,8 +2,8 @@
 
 The engine is deliberately a coordinator. It does not tap a new path, parse a
 new row or classify a new screen: it calls the existing sign-in, browse, quiz,
-surprise-item and notification executors, and it hands each one the roster row it
-was allowed to run. The surface functions (#22/#38/#43) decide what is allowed
+surprise-item, notification, shortcut-visit and widget executors, and it hands
+each one the roster row it was allowed to run. The surface functions (#22/#38/#43) decide what is allowed
 and what is still available.
 
 The walk is an outer loop (#123): after every real attempt the roster is
@@ -142,6 +142,7 @@ from aliexpress_coins.tasks.surface import (
     is_logged_out,
 )
 from aliexpress_coins.tasks.surprise import run_surprise_task
+from aliexpress_coins.tasks.widget import run_widget_task
 
 __all__ = [
     'DISPATCH_TABLE',
@@ -607,6 +608,7 @@ class RunContext:
     shortcut_present: Callable[[], bool | None] | None = None
     launch_shortcut: Callable[[], None] | None = None
     remove_shortcut: Callable[[], None] | None = None
+    widget_present: Callable[[], bool | None] | None = None
     controller: Controller | None = None
     controller_factory: Callable[[Snapshot], Controller] | None = None
     observer: RosterObserver | None = None
@@ -636,6 +638,7 @@ _EXECUTORS: frozenset[TaskCategory] = frozenset(
         TaskCategory.ITEM_TAP,
         TaskCategory.SHORTCUT_VISIT,
         TaskCategory.NOTIFICATION,
+        TaskCategory.WIDGET,
     },
 )
 
@@ -647,13 +650,14 @@ DISPATCH_TABLE: dict[TaskCategory, str] = {
     TaskCategory.ITEM_TAP: 'surprise-items',
     TaskCategory.SHORTCUT_VISIT: 'shortcut-visit',
     TaskCategory.NOTIFICATION: 'notifications',
+    TaskCategory.WIDGET: 'widget',
 }
 """The catalogue categories this engine can dispatch, and their executor names.
 
-The measured `Visit the page via coins shortcut` row is dispatchable through its
-own executor. The older `shortcut`/`widget` setup families remain absent: their
-launcher-item actions belong to #27 and are reported as skipped rather than
-guessed at.
+The measured `Visit the page via coins shortcut` row and the measured `Add &
+start using our widget` row each have their own executor (#158, #204). The
+older `shortcut` setup family remains absent: its launcher cue duplicates the
+shortcut-visit row, which is the measured contract.
 """
 
 TASK_RECOVERY_ATTEMPTS = UNEXPECTED_SCREEN_LIMIT
@@ -712,6 +716,8 @@ _NON_RETRYABLE_VERIFICATIONS = frozenset(
         'go_back_not_found',
         'shortcut_sheet_absent',
         'launcher_shortcut_not_found',
+        'widget_sheet_absent',
+        'widget_sheet_no_add',
         'policy',
         'daily_limit',
         'already_done',
@@ -844,6 +850,7 @@ _CATEGORY_COST: dict[TaskCategory, int] = {
     TaskCategory.BROWSE_WAIT: 4,
     TaskCategory.NOTIFICATION: 5,
     TaskCategory.SHORTCUT_VISIT: 6,
+    TaskCategory.WIDGET: 7,
 }
 """How expensive one attempt is expected to be, cheapest first.
 
@@ -859,7 +866,10 @@ ranking is deliberately coarse and independent of the frame:
 * ``notification`` crosses into an OS dialog and is the least predictable;
 * ``shortcut_visit`` also crosses into an OS surface: its measured ``GO`` opens
   the ``Create shortcut`` sheet, and the observed credit needed a launcher
-  launch, so it ranks last among dispatchable work.
+  launch;
+* ``widget`` is the most expensive launcher round-trip: add through the app
+  sheet, accept Launcher3's pin, launch the placed item and remove it again, so
+  it ranks last among dispatchable work.
 
 Only categories this engine can dispatch are ranked here; a rank for an
 unreachable category would be dead policy. An unsupported row still has to be
@@ -912,9 +922,13 @@ def make_live_context(
     read_shortcut = _guarded_call(device.coins_shortcut_pinned, stop)
     launch_shortcut_call = _guarded_call(device.launch_coins_shortcut, stop)
     remove_shortcut_call = _guarded_call(device.clear_app_shortcuts, stop)
+    read_widget = _guarded_call(device.coins_widget_present, stop)
 
     def shortcut_present() -> bool | None:
         return cast(bool | None, read_shortcut())
+
+    def widget_present() -> bool | None:
+        return cast(bool | None, read_widget())
 
     def launch_shortcut() -> None:
         launch_shortcut_call()
@@ -963,6 +977,7 @@ def make_live_context(
         shortcut_present=shortcut_present,
         launch_shortcut=launch_shortcut,
         remove_shortcut=remove_shortcut,
+        widget_present=widget_present,
         state=state,
         controller_factory=controller_for,
         templates=templates,
@@ -2717,6 +2732,22 @@ def _dispatch_entry(context: RunContext, controller: Controller, entry: RosterEn
     if category is TaskCategory.NOTIFICATION:
         return _from_executor(
             run_notifications_task(controller, context.capture, context.corpus, context.state, entry, **common),
+        )
+    if category is TaskCategory.WIDGET:
+        widget_options = dict(common)
+        if context.app_foreground is not None:
+            widget_options['app_foreground'] = context.app_foreground
+        if context.widget_present is not None:
+            widget_options['widget_present'] = context.widget_present
+        return _from_executor(
+            run_widget_task(
+                controller,
+                context.capture,
+                context.corpus,
+                context.state,
+                entry,
+                **widget_options,
+            ),
         )
     raise ValueError(f'{category.value!r} has no executor')  # pragma: no cover - guarded above
 

@@ -11,9 +11,9 @@ Collect AliExpress "coins" automatically, once a night, without supervision. Coi
 reliably.
 
 - **In scope:** daily sign-ins, browse-and-wait tasks, coins quiz (with a learning question bank),
-  surprise items, notifications, popup dismissal, run reporting, and nightly scheduling. Launcher
-  shortcut and widget tasks are catalogued in `specs/tasks.yaml` but descoped (#27 — skipped as
-  `no executor`).
+  surprise items, notifications, popup dismissal, run reporting, and nightly scheduling. The widget
+  task is measured and implemented (#204); the older `Add a coins shortcut` setup family remains
+  catalogued in `specs/tasks.yaml` but descoped (#27 — skipped as `no executor`).
 - **Out of scope (refused by policy):** mini-games (Play & Earn, Merge Boss, GoGo Match, Prize
   Land, Shelf Shuffle), currency conversion (water, diamonds, energy), purchases, order placement,
   cart building, coin redemption, reviews, and sharing/referrals.
@@ -60,9 +60,10 @@ tapping a guessed coordinate ([`06-runbook.md`](06-runbook.md) §14).
   learn to save — watch the right-edge timer chip, 15 s catalogue bound);
   **11b quiz** (+ **FR-22** — OCR options, answer from `data/quiz_bank.json`, learn
   `Correct answer: X`, absorb `YOU CAN NOW REDEEM!`); **11c surprise items** (3 distinct products
-  per round, BACK increments); **11d/11e shortcut & widget** (catalogued, automation descoped #27);
-  **11f notifications** (immediate credit, app pre-prompt, Android runtime dialog, or stop at OS
-  settings without toggling); **11g search** (focus the landing field, type a benign query, submit
+  per round, BACK increments); **11d/11e shortcut & widget** (the older shortcut setup family is
+  descoped #27; the widget row was measured and implemented #204); **11f notifications** (immediate
+  credit, app pre-prompt, Android runtime dialog, or stop at OS settings without toggling);
+  **11g search** (focus the landing field, type a benign query, submit
   it, and require the results surface before counting; badge `0/2 → 1/2`, then the row disappears
   at `2/2`; the measured category tap did not navigate or submit and is not a search).
 - **FR-12 / FR-13** Sweep popups after every navigation and verify completion positively (progress
@@ -96,7 +97,7 @@ tapping a guessed coordinate ([`06-runbook.md`](06-runbook.md) §14).
 | Browse surprise items | ✅ allowed | `item_tap` (`surprise.py`) | 3 distinct products per round, `2` rounds |
 | Turn on notifications | ✅ allowed | `notification` (`notifications.py`) | handles system dialog / settings redirect |
 | Add a coins shortcut | ⏭️ descoped | `shortcut` (descoped, #27) | skipped as `no executor` |
-| Add & start using our widget | ⏭️ descoped | `widget` (descoped, #27) | skipped as `no executor` |
+| Add & start using our widget | ✅ allowed | `widget` (`widget.py`) | add via the app sheet, pin through Launcher3, launch from the placed widget, verify `+1`, remove (#204) |
 | Search for what you love | ✅ allowed | `browse` (`search.py`) | one submitted query + results surface per round, `2` rounds; category taps do not count |
 | Play games (Prize Land, Play & Earn, Merge Boss, GoGo Match, Shelf Shuffle) | ❌ refused | — | refused by policy |
 | Convert water / diamonds / energy; Water to win | ❌ refused | — | refused by policy |
@@ -120,7 +121,7 @@ tapping a guessed coordinate ([`06-runbook.md`](06-runbook.md) §14).
 |---|---|---|
 | Q1 | Repository visibility | **Private now.** Open-source only after the #41 release gate (§7). |
 | Q2 | Device lock | **Assume no PIN/biometric lock.** Wake + dismiss keyguard; if still locked, report `device_locked` and stop without tapping. |
-| Q3 | Shortcut/widget trigger | **Answered & descoped (#27, 2026-11-23):** adding earns the boost task reward and a widget visit rendered `Collect`/inline rows in session 2, but automation is descoped because the shortcut URI works without launcher items. |
+| Q3 | Shortcut/widget trigger | **Shortcut descoped (#27); widget measured and implemented (#204, 2026-12-03):** the shortcut URI works without launcher items, so the older `Add a coins shortcut` family stays descoped. The widget row's `GO` opens an in-app add sheet, Launcher3's pin binds `AECoin2x2NormalWidget`, a tap on the placed widget credits `+1`, and the credit survives removal the same day (docs/05 §4g). |
 | Q4 | Quiz accuracy | **Build `data/quiz_bank.json`:** learn `Correct answer: X` from the result page and answer from the bank next time. |
 | Q5 | Notifications | **Apprise** owns downstream transports; the collector emits structured log levels and one report message. |
 | Q6 | Run window & retries | **One retry per safe stage**; manual runs were built first and nightly scheduling (`run --schedule`) has since landed. |

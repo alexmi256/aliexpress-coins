@@ -198,6 +198,41 @@ class SwipeRecord:
         return json.dumps(self.as_dict(), separators=(',', ':'), sort_keys=True)
 
 
+@dataclass(frozen=True, slots=True)
+class DragRecord:
+    """One long-press drag decision, including its clamped endpoints.
+
+    A drag is not a swipe: the launcher only starts moving a widget after the
+    pointer has been held down. It is logged separately so a report can tell a
+    scroll apart from a launcher-item removal (#204).
+    """
+
+    index: int
+    label: str | None
+    reason: str
+    requested: tuple[Pixel, Pixel]
+    clamped: tuple[Pixel, Pixel]
+    duration_ms: int
+    suppressed: bool
+
+    def as_dict(self) -> dict[str, object]:
+        """The machine-readable fields of the log line."""
+        return {
+            'event': 'drag',
+            'drag': self.index,
+            'label': self.label,
+            'reason': self.reason,
+            'requested': [list(point) for point in self.requested],
+            'clamped': [list(point) for point in self.clamped],
+            'duration_ms': self.duration_ms,
+            'suppressed': self.suppressed,
+        }
+
+    def to_json(self) -> str:
+        """Render the record as one JSON line."""
+        return json.dumps(self.as_dict(), separators=(',', ':'), sort_keys=True)
+
+
 def safe_inset(geometry: DeviceGeometry) -> int:
     """The border, in pixels, derived from the shorter screen dimension."""
     shorter = min(geometry.width, geometry.height)
@@ -274,6 +309,7 @@ class Controller:
         self._key_count = 0
         self._text_count = 0
         self._swipe_count = 0
+        self._drag_count = 0
         self._on_action: Callable[[], None] | None = None
 
     def set_action_hook(self, hook: Callable[[], None] | None) -> None:
@@ -341,6 +377,11 @@ class Controller:
     def swipe_count(self) -> int:
         """Intended swipes so far, including dry-run suppressions."""
         return self._swipe_count
+
+    @property
+    def drag_count(self) -> int:
+        """Intended long-press drags so far, including dry-run suppressions."""
+        return self._drag_count
 
     def tap(self, point: Point, *, why: str, label: str | None = None) -> TapRecord:
         """Tap ``point``, clamped and jittered, with a mandatory reason."""
@@ -468,6 +509,46 @@ class Controller:
             duration_ms=duration_ms,
             suppress_in_dry_run=False,
         )
+
+    def drag(
+        self,
+        start: Point,
+        end: Point,
+        *,
+        why: str,
+        label: str | None = None,
+        duration_ms: int = 3000,
+    ) -> DragRecord:
+        """Long-press drag between two points, clamped to the safe inset.
+
+        The launcher's widget-removal target appears only while a widget is
+        being dragged, so the caller supplies the drop point it observed on that
+        launcher. A device without the long-press drag primitive raises
+        :class:`InputError` rather than falling back to a scroll.
+        """
+        reason = _required_reason(why)
+        if duration_ms <= 0:
+            raise ValueError(f'the drag duration must be positive, got {duration_ms!r}')
+        requested = (_pixel(start), _pixel(end))
+        clamped = (clamp_point(start, self._geometry), clamp_point(end, self._geometry))
+        self._drag_count += 1
+        record = DragRecord(
+            index=self._drag_count,
+            label=label,
+            reason=reason,
+            requested=requested,
+            clamped=clamped,
+            duration_ms=duration_ms,
+            suppressed=self._dry_run,
+        )
+        self._logger.info('%s', record.to_json())
+        if not self._dry_run:
+            draganddrop = getattr(self._device, 'draganddrop', None)
+            if draganddrop is None:
+                raise InputError('the input device cannot drag and drop')
+            self._notify_action()
+            draganddrop(clamped[0][0], clamped[0][1], clamped[1][0], clamped[1][1], duration_ms)
+        return record
 
     def _swipe(
         self,

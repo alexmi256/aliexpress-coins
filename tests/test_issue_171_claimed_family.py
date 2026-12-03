@@ -159,15 +159,15 @@ def test_an_excluded_family_does_not_keep_the_night_open(
     catalogue: TaskCatalogue,
     tmp_path: Path,
 ) -> None:
-    bare = _snapshot(_box('Add & start using our widget', 247, 1082, 805, 1135))
+    bare = _snapshot(_box('Add a coins shortcut', 247, 1082, 805, 1135))
     roster = enumerate_roster(bare, catalogue, route=DiscoveryRoute.BOOST)
-    assert roster.card_structure_keys == ('coins_widget',)
+    assert roster.card_structure_keys == ('coins_shortcut',)
     assert roster.incomplete is True
 
     state = DailyStateStore(tmp_path, clock=lambda: CAPTURED_AT)
     reconciled = engine._with_settled_families(roster, state, catalogue)
 
-    assert 'coins_widget' in reconciled.settled_families
+    assert 'coins_shortcut' in reconciled.settled_families
     assert reconciled.card_structure_failures == 0
     assert reconciled.card_structure_titles == ()
     assert reconciled.incomplete is False

@@ -638,9 +638,9 @@ def test_the_dispatch_table_covers_every_implemented_category(catalogue: TaskCat
         TaskCategory.ITEM_TAP,
         TaskCategory.SHORTCUT_VISIT,
         TaskCategory.NOTIFICATION,
+        TaskCategory.WIDGET,
     }
     assert TaskCategory.SHORTCUT not in engine.DISPATCH_TABLE
-    assert TaskCategory.WIDGET not in engine.DISPATCH_TABLE
     assert engine._CATEGORY_COST == {
         TaskCategory.SIGN_IN: 0,
         TaskCategory.QUIZ: 1,
@@ -649,6 +649,7 @@ def test_the_dispatch_table_covers_every_implemented_category(catalogue: TaskCat
         TaskCategory.BROWSE_WAIT: 4,
         TaskCategory.NOTIFICATION: 5,
         TaskCategory.SHORTCUT_VISIT: 6,
+        TaskCategory.WIDGET: 7,
     }
     assert catalogue.allowed
 
@@ -887,6 +888,49 @@ def test_dispatch_entry_routes_the_shortcut_visit_row(
     assert seen['shortcut_present'] is context.shortcut_present
     assert seen['launch_shortcut'] is context.launch_shortcut
     assert seen['remove_shortcut'] is context.remove_shortcut
+    assert seen['app_foreground'] is context.app_foreground
+
+
+def test_dispatch_entry_routes_the_widget_row(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    catalogue: TaskCatalogue,
+    corpus: PopupCorpus,
+) -> None:
+    frame = _snapshot(
+        _box('Coins boost', 100, 100, 500, 150),
+        _box('Add & start using our widget', 246, 1224, 806, 1277),
+        _box('Add our widget to your', 246, 1305, 670, 1356),
+        _box('homescreen to use', 247, 1359, 601, 1405),
+        _box('GO', 958, 1319, 1057, 1398),
+    )
+    entry = DispatchGate(catalogue).authorize(enumerate_roster(frame, catalogue).entries[0])
+    context = _context(tmp_path, capture=_Capture(frame), catalogue=catalogue, corpus=corpus)
+    called: list[str] = []
+    seen: dict[str, object] = {}
+
+    def executor(*_args: Any, **kwargs: Any) -> _FakeResult:
+        called.append('widget')
+        seen.clear()
+        seen.update(kwargs)
+        return _FakeResult(completed=True)
+
+    monkeypatch.setattr(engine, 'run_widget_task', executor)
+
+    result = engine._dispatch_entry(context, cast(Controller, context.controller), entry)
+
+    assert result.completed is True
+    assert called == ['widget']
+    assert 'widget_present' not in seen
+    assert 'app_foreground' not in seen
+
+    context.widget_present = lambda: False
+    context.app_foreground = lambda: True
+    result = engine._dispatch_entry(context, cast(Controller, context.controller), entry)
+
+    assert result.completed is True
+    assert called == ['widget', 'widget']
+    assert seen['widget_present'] is context.widget_present
     assert seen['app_foreground'] is context.app_foreground
 
 
@@ -3697,6 +3741,9 @@ def test_make_live_context_wraps_the_real_seams(
         def coins_shortcut_pinned(self) -> bool | None:
             return False
 
+        def coins_widget_present(self) -> bool | None:
+            return False
+
         def launch_coins_shortcut(self) -> str:
             return 'Starting: Intent'
 
@@ -3753,6 +3800,8 @@ def test_make_live_context_wraps_the_real_seams(
     context.launch_shortcut()
     assert context.remove_shortcut is not None
     context.remove_shortcut()
+    assert context.widget_present is not None
+    assert context.widget_present() is False
     context.navigate(SurfaceRoute.SHORTCUT)
     assert navigated == [SurfaceRoute.SHORTCUT]
     assert cast(Any, context.hygiene).warm_starts == 0
@@ -3835,7 +3884,7 @@ def test_an_unknown_category_is_reported_as_a_bad_dispatch(
     entry = _entry(full_roster, 'coins_quiz')
     assert entry.spec is not None
     assert context.controller is not None
-    spec = entry.spec.model_copy(update={'category': TaskCategory.WIDGET})
+    spec = entry.spec.model_copy(update={'category': TaskCategory.SHORTCUT})
     fake_entry = replace(entry, decision=replace(entry.decision, spec=spec))
     with pytest.raises(ValueError, match='no executor'):
         engine._dispatch_entry(context, context.controller, fake_entry)

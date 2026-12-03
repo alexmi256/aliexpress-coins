@@ -9,7 +9,7 @@ Screen graph, OCR identification markers, transitions, and stuck-state recovery 
 |---|---|---|---|
 | app icon | `am start -n com.alibaba.aliexpresshd/com.aliexpress.app.FirstActivity` | home feed (`MainActivity`) | cold start; `Welcome gifts` modal sometimes ✅ |
 | **shortcut** | `am start -a android.intent.action.VIEW -d 'aliexpress://goto?url=https%3A%2F%2Fm.aliexpress.com%2Fp%2Fcoin-index%2Findex.html'` | **coin page** (`AdcActivity`) | primary route; works with `coinsPromotion` uninstalled ✅ |
-| widget | `AECoin2x2NormalWidget` (`from=widget&…`) | coin page | captured; fallback descoped (#27) ✅ |
+| widget | `AECoin2x2NormalWidget` (`from=widget&…`) | `AdcActivity` | in-app add sheet → Launcher3 pin → tap the placed widget → `+1`; implemented and removed after use (#204, docs/05 §4g) ✅ |
 | Account tab | bottom nav `Account` → promo card | varies | rotates between coins and coupons ✅ |
 | bare `https://…/p/coin-index/` | `am start -d https://…` | blank WebView | missing `aliexpress://goto?url=` wrapper ❌ |
 

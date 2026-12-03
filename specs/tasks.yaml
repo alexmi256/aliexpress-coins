@@ -249,8 +249,21 @@ allowed:
     repeatable: false
     max_per_run: 1
     notes: >-
-      Same shape as the shortcut: add the 2x2 widget, then remove it. A visit
-      may credit a separate repeatable task (#27).
+      Measured 2026-12-03 (#204, docs/05 §4g): `GO` opens an in-app sheet
+      (`Get extra +5 daily`, `Add widget & get +1`); that control hands off to
+      Launcher3's `AddItemActivity`, where `Add to home screen` binds
+      `AECoin2x2NormalWidget` under `com.android.launcher3`. Placement alone does
+      not credit: the coin page stayed at 260 and the row still offered its `+1`
+      pill. Tapping the placed widget launched `AdcActivity` and moved the
+      balance `260 -> 261`; the sheet then showed the row claimed. Removing the
+      widget the same day left the claim and the balance at 261. Allowed: the
+      `widget` executor (`widget.py`) adds the 2x2, proves it bound via
+      `dumpsys appwidget`, taps the placed widget, requires a readable +1, and
+      removes the item through Launcher3's measured `Remove` target before it
+      returns. A pre-existing widget is reused and still removed; a removal it
+      cannot verify is reported with the manual fallback. The persistence
+      question is answered for the same day (the credit survives removal); the
+      next eligible sheet read is the operator's.
 
   - key: notifications
     label_patterns:

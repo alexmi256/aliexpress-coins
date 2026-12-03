@@ -15,6 +15,7 @@ from aliexpress_coins.transport import AdbResult, AdbRunner, SubprocessAdbRunner
 
 __all__ = [
     'AdbInputDevice',
+    'DragDevice',
     'InputDevice',
     'InputResult',
     'InputRunner',
@@ -63,6 +64,20 @@ class SwipeDevice(Protocol):
 
     def swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int) -> None:
         """Swipe from ``(x1, y1)`` to ``(x2, y2)`` over ``duration_ms``."""
+        ...
+
+
+class DragDevice(Protocol):
+    """An input device that can pick up a launcher item and drop it elsewhere.
+
+    A launcher widget is removed by a long-press drag to the launcher's own
+    ``Remove`` target. ``input swipe`` moves immediately and scrolls a list;
+    ``input draganddrop`` holds first, which is what the launcher's long-press
+    recogniser needs (#204).
+    """
+
+    def draganddrop(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int) -> None:
+        """Drag from ``(x1, y1)`` to ``(x2, y2)`` over ``duration_ms``."""
         ...
 
 
@@ -127,6 +142,17 @@ class AdbInputDevice:
         if duration_ms <= 0:
             raise ValueError(f'the swipe duration must be positive, got {duration_ms!r}')
         self._run_input('swipe', str(x1), str(y1), str(x2), str(y2), str(duration_ms))
+
+    def draganddrop(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int) -> None:
+        """Run ``adb -s <serial> shell input draganddrop <x1> <y1> <x2> <y2> <ms>``.
+
+        Unlike ``swipe`` this command holds the pointer down before moving it,
+        so the launcher can start a long-press drag. It is the measured way to
+        remove the 2x2 coins widget without root (#204).
+        """
+        if duration_ms <= 0:
+            raise ValueError(f'the drag duration must be positive, got {duration_ms!r}')
+        self._run_input('draganddrop', str(x1), str(y1), str(x2), str(y2), str(duration_ms))
 
     def _run_input(self, *command: str) -> None:
         args = ('adb', '-s', self._serial, 'shell', 'input', *command)

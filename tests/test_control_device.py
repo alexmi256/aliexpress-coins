@@ -133,6 +133,34 @@ def test_adb_input_device_rejects_an_empty_key_and_a_non_positive_swipe() -> Non
         device.swipe(1, 2, 3, 4, 0)
 
 
+def test_adb_input_device_drags_and_drops_with_the_hold_duration_last() -> None:
+    runner = ScriptedAdbRunner(ok())
+    device = AdbInputDevice('serial', runner=runner)
+
+    device.draganddrop(600, 1500, 620, 260, 3000)
+
+    assert runner.calls[0] == (
+        'adb',
+        '-s',
+        'serial',
+        'shell',
+        'input',
+        'draganddrop',
+        '600',
+        '1500',
+        '620',
+        '260',
+        '3000',
+    )
+
+
+def test_adb_input_device_rejects_a_non_positive_drag() -> None:
+    device = AdbInputDevice('serial', runner=ScriptedAdbRunner(ok()))
+
+    with pytest.raises(ValueError, match='drag duration must be positive'):
+        device.draganddrop(1, 2, 3, 4, 0)
+
+
 def test_adb_input_device_reports_a_non_zero_key_exit() -> None:
     device = AdbInputDevice('serial', runner=ScriptedAdbRunner(fail('key rejected', returncode=2)))
 

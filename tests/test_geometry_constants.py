@@ -29,6 +29,7 @@ class _Allowed:
 # (relative file, literal) -> how many occurrences are justified and why.
 ALLOWED: dict[tuple[str, int | float], _Allowed] = {
     ('control/controller.py', 300): _Allowed(1, 'default swipe duration in milliseconds, not pixels'),
+    ('control/controller.py', 3000): _Allowed(1, 'default long-press drag duration in milliseconds, not pixels'),
     ('control/device.py', 200): _Allowed(1, 'adb error-preview byte limit'),
     ('control/popups.py', 30.0): _Allowed(1, 'dismissal wall-clock budget in seconds'),
     ('doctor.py', 20): _Allowed(1, 'OCR probe image draw coordinate, not a device coordinate'),
@@ -71,6 +72,8 @@ ALLOWED: dict[tuple[str, int | float], _Allowed] = {
     ('tasks/shortcut.py', 20.0): _Allowed(1, 'home-shortcut and coin-page reload timeout in seconds'),
     ('tasks/shortcut.py', 700): _Allowed(1, 'settled shortcut-row search swipe duration in milliseconds, not pixels'),
     ('tasks/surprise.py', 20.0): _Allowed(1, 'navigation timeout in seconds'),
+    ('tasks/widget.py', 400): _Allowed(1, 'home-pager swipe duration in milliseconds, not pixels'),
+    ('tasks/widget.py', 3000): _Allowed(1, 'widget-removal long-press drag duration in milliseconds, not pixels'),
     ('tools/capture_frames.py', 35): _Allowed(1, 'manifest-only default SDK, not a pixel coordinate'),
     ('tools/capture_frames.py', 240): _Allowed(1, 'manifest-only default density, not a pixel coordinate'),
 }
