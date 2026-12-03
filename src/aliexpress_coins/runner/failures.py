@@ -21,6 +21,7 @@ unsupported_geometry  perception  none        abort the run immediately (refusal
 frame_undecodable     perception  none        abort the run immediately (the device answered)
 app_logged_out        account     none        abort the run immediately, at first detection
 navigation_failed     route       none        the route's own warm re-entry; fall back and report
+surface_incomplete    route       none        the destination never rendered; no attempt is spent (#202)
 popup_unclosable      control     none        abort the run immediately (never tap a guess)
 task_unverified       task        task x1     retry only when no action was taken; else report
 unexpected_screen     safety      none        fail a task on the third sighting; abort only if recovery fails
@@ -111,6 +112,7 @@ class FailureCode(StrEnum):
     FRAME_UNDECODABLE = 'frame_undecodable'
     APP_LOGGED_OUT = 'app_logged_out'
     NAVIGATION_FAILED = 'navigation_failed'
+    SURFACE_INCOMPLETE = 'surface_incomplete'
     POPUP_UNCLOSABLE = 'popup_unclosable'
     TASK_UNVERIFIED = 'task_unverified'
     UNEXPECTED_SCREEN = 'unexpected_screen'
@@ -204,6 +206,14 @@ FAILURE_TABLE: dict[FailureCode, FailureSpec] = {
         0,
         False,
         'The app did not reach the screen the route promised.',
+    ),
+    FailureCode.SURFACE_INCOMPLETE: FailureSpec(
+        FailureCode.SURFACE_INCOMPLETE,
+        FailureStage.ROUTE,
+        RetryScope.NONE,
+        0,
+        False,
+        'The page opened by the task never finished rendering; the family was not billed an attempt.',
     ),
     FailureCode.POPUP_UNCLOSABLE: FailureSpec(
         FailureCode.POPUP_UNCLOSABLE,

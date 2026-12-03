@@ -120,6 +120,7 @@ __all__ = [
     'COLLECT_LABELS',
     'DONE_LABELS',
     'MAX_PRESSES',
+    'PAGE_DID_NOT_LOAD',
     'REDEEM_INTERSTITIAL',
     'TIMER_CHIP_BOTTOM_FRACTION',
     'TIMER_CHIP_RIGHT_FRACTION',
@@ -218,6 +219,13 @@ task control.
 REDEEM_INTERSTITIAL = 'redeem_interstitial'
 """The corpus family name of the unclosable reward interstitial."""
 
+PAGE_DID_NOT_LOAD = 'page_did_not_load'
+"""The destination opened by GO never rendered before the arrival bound (#202).
+
+This is not a task failure: the app never produced a page, so the family's
+attempt budget and day blacklist must not be charged for it.
+"""
+
 _TIMER_DIGITS = re.compile(r'^\s*(?P<seconds>\d{1,3})\s*s\s*$', re.IGNORECASE)
 """OCR reads the running chip as ``12s``; case and inner spaces are ignored."""
 
@@ -230,6 +238,8 @@ class BrowseOutcome(StrEnum):
     COMPLETED = 'completed'
     FAILED = 'failed'
     SKIPPED = 'skipped'
+    SURFACE_INCOMPLETE = 'surface_incomplete'
+    """The app opened a page that never rendered; no task attempt is spent (#202)."""
 
 
 class ChipStatus(StrEnum):
@@ -381,6 +391,23 @@ class Arrival:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, 'history', tuple(self.history))
+
+    @property
+    def never_rendered(self) -> bool:
+        """Whether a loading destination was the only page GO opened (#202).
+
+        A loading frame that later becomes the task list is a swallowed or
+        bounced tap, not an unrendered destination: the executor may still
+        press again. A loading frame followed by a settled page is an arrival.
+        Only a wait that saw loading and ended without arriving, while also
+        leaving the task list, means the destination itself never painted.
+        """
+        return (
+            not self.arrived
+            and not self.left_app
+            and not self.on_task_list
+            and ScreenState.LOADING.value in self.history
+        )
 
     def as_dict(self) -> dict[str, object]:
         """Render the arrival evidence for the run report."""
@@ -1336,7 +1363,7 @@ def run_browse_task(
             if arrival.stop is not None:
                 stop = arrival.stop
                 break
-            if arrival.arrived or arrival.on_coin_page or arrival.left_app:
+            if arrival.arrived or arrival.on_coin_page or arrival.left_app or arrival.never_rendered:
                 break
 
         if stop is None and arrival is not None and arrival.arrived:
@@ -1483,6 +1510,45 @@ def run_browse_task(
                 wait_seconds=spec.wait_seconds,
                 progress_before=progress_before,
                 before=before_evidence,
+                presses=presses,
+                taps=taps,
+                collect=collect_tap,
+                chip=chip_wait,
+                arrival=arrival,
+                return_state=return_state,
+                dismissals=dismissals,
+                stop=stop,
+                logger=log,
+            )
+
+        if stop is None and arrival is not None and arrival.never_rendered:
+            # The app opened a loading page and never produced the destination.
+            # That is not evidence about the family, so it must not be recorded
+            # as a failed attempt or charged against its day (#202).
+            evidence = arrival.evidence or _evidence(
+                arrival.snapshot,
+                entry.title,
+                subtitle_patterns=entry.card_patterns,
+            )
+            read = ', '.join(repr(label) for label in evidence.labels[:6]) or 'no readable labels'
+            states = ' -> '.join(arrival.history) or 'no observations'
+            detail = (
+                f'the page opened by GO never rendered after {arrival.elapsed:.1f}s '
+                f'(route={route.value}, states={states}, read={read}); no task attempt was consumed'
+            )
+            return _result(
+                spec,
+                entry.title,
+                BrowseOutcome.SURFACE_INCOMPLETE,
+                verification=PAGE_DID_NOT_LOAD,
+                detail=detail,
+                limit=limit,
+                done_before=done_before,
+                done_after=state.count(spec.key),
+                wait_seconds=spec.wait_seconds,
+                progress_before=progress_before,
+                before=before_evidence,
+                after=evidence,
                 presses=presses,
                 taps=taps,
                 collect=collect_tap,
@@ -2038,6 +2104,7 @@ def _wait_for_arrival(
                     history=tuple(history),
                     dismiss=dismiss,
                     app_foreground=foreground,
+                    evidence=_evidence(current, title, subtitle_patterns=subtitle_patterns),
                 )
 
         now = clock()
@@ -2051,6 +2118,7 @@ def _wait_for_arrival(
                 history=tuple(history),
                 dismiss=dismiss,
                 app_foreground=foreground,
+                evidence=_evidence(current, title, subtitle_patterns=subtitle_patterns),
             )
         sleep(min(interval, max(0.0, deadline - now)))
         current = _capture(capture)

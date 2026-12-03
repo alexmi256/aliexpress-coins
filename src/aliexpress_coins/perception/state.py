@@ -322,9 +322,10 @@ def classify(snapshot: Snapshot) -> Classification:
 
     Precedence is deliberate: a modal on top is ``POPUP`` even when the page
     underneath still shows its markers; an error marker or a blank frame is
-    ``ERROR`` even when the container's chrome is visible; only then are the
-    loaded-screen markers consulted. A frame with no recognised signal is
-    ``UNKNOWN``.
+    ``ERROR`` even when the container's chrome is visible. A loaded-screen
+    marker wins over the structural loading test, so a real page is never hidden
+    behind ``LOADING``; only a frame with no marker is tested for a skeleton.
+    A frame with no recognised signal is ``UNKNOWN``.
     """
     analysis = _analyse(snapshot)
     text = _text_signal(snapshot)
@@ -385,13 +386,13 @@ def classify(snapshot: Snapshot) -> Classification:
             ),
         )
 
-    loading = _loading_evidence(snapshot, analysis, text)
-    if loading is not None:
-        return _result(ScreenState.LOADING, loading.score, loading)
-
     page = _page_marker(snapshot)
     if page is not None:
         return _result(ScreenState.PAGE, page.score, page)
+
+    loading = _loading_evidence(snapshot, analysis, text)
+    if loading is not None:
+        return _result(ScreenState.LOADING, loading.score, loading)
 
     return _result(
         ScreenState.UNKNOWN,
@@ -628,11 +629,17 @@ def _loading_evidence(
     text: _TextSignal,
 ) -> Evidence | None:
     low_contrast = analysis.dynamic_range <= _LOW_CONTRAST_RANGE_FRACTION * 255.0
-    if text.count == 0 and low_contrast and analysis.edge_fraction >= _MIN_STRUCTURE_EDGE_FRACTION:
+    # The skeleton is recognised from the frame's structure alone. A real
+    # screencap always carries a status-bar clock and a taskbar badge, and OCR
+    # can also pick a stray glyph out of the placeholder chrome; requiring zero
+    # text boxes made those system readings hide the loading page (#202). The
+    # loaded coin page and the boost sheet have a much wider luminance range,
+    # so low contrast is what keeps them out of this branch.
+    if low_contrast and analysis.edge_fraction >= _MIN_STRUCTURE_EDGE_FRACTION:
         return Evidence(
             'skeleton',
             min(1.0, 0.6 + analysis.edge_fraction),
-            f'no text, low-contrast structure '
+            f'low-contrast placeholder structure with {text.count} text fragment(s) '
             f'(range={analysis.dynamic_range:.1f}, edge fraction={analysis.edge_fraction:.4f})',
         )
 
