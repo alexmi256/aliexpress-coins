@@ -179,11 +179,19 @@ class ScreenReport:
 class RunAborted(Exception):
     """A safety condition stopped the run; the engine reports it and returns home."""
 
-    def __init__(self, *, code: AbortCode, reason: str, screen: ScreenReport) -> None:
+    def __init__(
+        self,
+        *,
+        code: AbortCode,
+        reason: str,
+        screen: ScreenReport,
+        snapshot: Snapshot | None = None,
+    ) -> None:
         super().__init__(reason)
         self.code = code
         self.reason = reason
         self.screen = screen
+        self.snapshot = snapshot
         self.failure: Failure = failure(
             FailureCode(code.value),
             detail=f'{reason}; screen={screen.summary}',
@@ -216,7 +224,7 @@ class SafetyGuard:
         self._task_label: str | None = None
         self._task_key: str | None = None
         self._resolve_surprise_card_controls = False
-        self._pending_surprise_control: tuple[str, ScreenReport] | None = None
+        self._pending_surprise_control: tuple[str, ScreenReport, Snapshot] | None = None
         self._streak_fingerprint: str | None = None
         self._streak = 0
         self._recovering = 0
@@ -224,6 +232,7 @@ class SafetyGuard:
         self._disarmed = False
         self.failure: Failure | None = None
         self.last_screen: ScreenReport | None = None
+        self.last_snapshot: Snapshot | None = None
         self.frames = 0
 
     @property
@@ -258,8 +267,8 @@ class SafetyGuard:
         if pending is None:
             return
         self._pending_surprise_control = None
-        reason, report = pending
-        self._abort(AbortCode.DANGEROUS_CONTROL, reason, report)
+        reason, report, frame = pending
+        self._abort(AbortCode.DANGEROUS_CONTROL, reason, report, frame)
 
     def disarm(self) -> None:
         """Stop inspecting after an abort so cleanup cannot abort a second time.
@@ -308,8 +317,8 @@ class SafetyGuard:
                     # A task may not end with an unresolved spend control. Clear
                     # the bookkeeping first, then expire it as the same abort the
                     # recovery path raises (#187).
-                    reason, report = pending
-                    self._abort(AbortCode.DANGEROUS_CONTROL, reason, report)
+                    reason, report, frame = pending
+                    self._abort(AbortCode.DANGEROUS_CONTROL, reason, report, frame)
             else:
                 self._reset_streak()
 
@@ -351,6 +360,7 @@ class SafetyGuard:
         surface = classify_surface(snapshot)
         report = _screen_report(snapshot, classification.state, surface)
         self.last_screen = report
+        self.last_snapshot = snapshot
 
         if self.task_running:
             matches = _dangerous_control_matches(snapshot, self.catalogue, task_key=self._task_key)
@@ -359,9 +369,9 @@ class SafetyGuard:
                 label = ' '.join(span.split())
                 reason = f'a {label!r} control appeared while {self._task_label or "a task"} was running'
                 if self._defer_surprise_control(snapshot, matches):
-                    self._pending_surprise_control = (reason, report)
+                    self._pending_surprise_control = (reason, report, snapshot)
                 else:
-                    self._abort(AbortCode.DANGEROUS_CONTROL, reason, report)
+                    self._abort(AbortCode.DANGEROUS_CONTROL, reason, report, snapshot)
             if not self._recovering:
                 self._track_unexpected(
                     report,
@@ -401,7 +411,15 @@ class SafetyGuard:
         return _is_lost_card_surface(snapshot)
 
     def _track_unexpected(self, screen: ScreenReport, *, unexpected: bool) -> None:
-        """Count consecutive sightings of the same unexpected screen."""
+        """Count consecutive sightings of the same unexpected screen.
+
+        A loading frame is not a surface: it is ignored for streak accounting.
+        It must neither advance a real streak nor reset one, because the page
+        that was still rendering is not evidence that the previous unknown
+        screen recovered or that this one is another sighting (#202).
+        """
+        if screen.state == ScreenState.LOADING.value:
+            return
         if not unexpected:
             self._reset_streak()
             return
@@ -424,9 +442,16 @@ class SafetyGuard:
         reason = f'the coin balance decreased from {baseline:g} to {current:g}'
         self._abort(AbortCode.BALANCE_DECREASED, reason, screen)
 
-    def _abort(self, code: AbortCode, reason: str, screen: ScreenReport) -> None:
+    def _abort(
+        self,
+        code: AbortCode,
+        reason: str,
+        screen: ScreenReport,
+        snapshot: Snapshot | None = None,
+    ) -> None:
+        frame = snapshot if snapshot is not None else self.last_snapshot
         self.failure = failure(FailureCode(code.value), detail=f'{reason}; screen={screen.summary}')
-        raise RunAborted(code=code, reason=reason, screen=screen)
+        raise RunAborted(code=code, reason=reason, screen=screen, snapshot=frame)
 
     def _reset_streak(self) -> None:
         self._streak_fingerprint = None

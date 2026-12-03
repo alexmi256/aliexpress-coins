@@ -1,6 +1,6 @@
 # Screen-state fixtures
 
-Sixteen recorded frames from the reference tablet, used by the screen-state classifier tests
+Eighteen recorded frames from the reference tablet, used by the screen-state classifier tests
 (`tests/test_perception_state.py`) and the #84 discovery/sign-in tests. They are **full 1200×2000
 frames**, exactly the shape `AdbSnapshotter.capture()`
 returns: the status-bar clock and the Android taskbar glyphs are retained. The classifier
@@ -20,6 +20,8 @@ reviewed the same way.
 | `account.png` | full Account page | nickname and notification count masked; `My orders`, `History`, `Wishlist`, `Coupons` remain |
 | `launch_modal.png` | full cold-launch `Welcome gifts` modal over the home feed | search bar and notification badge/bell masked; system UI retained |
 | `skeleton.png` | full loading frame with the container's repeated low-contrast blocks | no account data; clock and taskbar retained for the regression test |
+| `skeleton_sponsored_issue_202.png` | the 2026-12-03 `sponsored_items` skeleton from run `20261203T103804Z` (`frame-006.jpg`), converted to PNG without cropping | no account data; status-bar clock and taskbar badge retained, and no app text at all (#202) |
+| `skeleton_shopping_issue_202.png` | the same skeleton from the `shopping_credits_checkin` attempt (`frame-010.jpg`), converted to PNG without cropping | no account data; a different status-bar clock, the same system chrome only (#202) |
 | `blank_webview.png` | full blank frame captured before the container rendered | no account data; clock and taskbar retained for the regression test |
 | `boost.png` | full `Coins boost` list after the check-in row was completed | header balance and currency amounts masked; task rows remain |
 | `quiz.png` | full `Coins quiz` question and answer options | no account data |

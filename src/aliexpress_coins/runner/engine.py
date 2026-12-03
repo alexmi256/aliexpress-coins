@@ -101,7 +101,7 @@ from aliexpress_coins.runner.state import (
     NightOutcome,
     NightRecord,
 )
-from aliexpress_coins.tasks.browse import return_to_coins_page, run_browse_task
+from aliexpress_coins.tasks.browse import PAGE_DID_NOT_LOAD, return_to_coins_page, run_browse_task
 from aliexpress_coins.tasks.catalogue import AllowedTaskSpec, TaskCatalogue, TaskCategory, load_task_catalogue
 from aliexpress_coins.tasks.discovery import (
     DEFAULT_BOOST_INTERVAL,
@@ -1598,6 +1598,16 @@ def run_once(
                     report.write()
                     break
                 made = attempts.get(identity, 0) - attempts_before
+                if _page_did_not_load(result):
+                    # The app never opened the destination, so this dispatch is
+                    # not evidence about the family. Refund the attempt the
+                    # dispatch seam reserved; the row is still blocked in this
+                    # run (below) but is neither blacklisted nor billed (#202).
+                    if attempts_before:
+                        attempts[identity] = attempts_before
+                    else:
+                        attempts.pop(identity, None)
+                    made = 0
                 if made > 0:
                     # A real attempt — completed, failed or a stale-row skip —
                     # is the progress that earns another sweep (#141).
@@ -1857,6 +1867,7 @@ def run_once(
             screen=exc.screen.as_dict(),
             duration_seconds=_task_duration(context, task_started),
         )
+        _record_abort_frame(context, report, artifacts, log, abort=exc)
         log.error('%s', _event('run_aborted', code=exc.code.value, detail=detail))
     except RunInterrupted as exc:
         status = RunStatus.STOPPED
@@ -1922,6 +1933,7 @@ def run_once(
                 screen=exc.screen.as_dict(),
                 duration_seconds=_task_duration(context, task_started),
             )
+            _record_abort_frame(context, report, artifacts, log, abort=exc)
             log.error('%s', _event('run_aborted', code=exc.code.value, detail=detail))
         if status in (RunStatus.COMPLETED, RunStatus.BUDGET) and not context.config.dry_run:
             finished_walk = status is RunStatus.COMPLETED
@@ -3269,7 +3281,7 @@ def _reset_abort(context: RunContext, *, trigger: str, reset: ResetResult) -> Ru
         f'{trigger}; the reset could not reach the known-good coins page after '
         f'{RESET_ATTEMPTS} bounded shortcut attempt(s): {reset.detail}'
     )
-    return RunAborted(code=AbortCode.UNEXPECTED_SCREEN, reason=reason, screen=screen)
+    return RunAborted(code=AbortCode.UNEXPECTED_SCREEN, reason=reason, screen=screen, snapshot=frame)
 
 
 def _screen_for_frame(frame: Snapshot) -> ScreenReport:
@@ -3473,7 +3485,12 @@ def _recover_task_screen(
         )
         if recovered.error:
             reason = f'{reason}; return error={recovered.error}'
-        raise RunAborted(code=AbortCode.UNEXPECTED_SCREEN, reason=reason, screen=abort.screen)
+        raise RunAborted(
+            code=AbortCode.UNEXPECTED_SCREEN,
+            reason=reason,
+            screen=abort.screen,
+            snapshot=abort.snapshot,
+        )
 
     screen_detail = abort.screen.summary
     detail = f'{abort.reason}; screen={screen_detail}; recovered to the coins page'
@@ -3657,7 +3674,12 @@ def _run_signin(
 
 def _from_executor(result: ExecutorResult) -> EngineResult:
     payload = result.as_dict()
-    named = failure(FailureCode.TASK_UNVERIFIED, detail=result.detail) if result.outcome.value == 'failed' else None
+    if result.outcome.value == 'failed':
+        named: Failure | None = failure(FailureCode.TASK_UNVERIFIED, detail=result.detail)
+    elif result.outcome.value == 'surface_incomplete':
+        named = failure(FailureCode.SURFACE_INCOMPLETE, detail=result.detail)
+    else:
+        named = None
     return EngineResult(
         outcome=result.outcome.value,
         verification=result.verification,
@@ -4090,6 +4112,11 @@ def _record_surface_recovery(
     )
 
 
+def _page_did_not_load(result: EngineResult) -> bool:
+    """Whether the app opened no page, so the dispatch is not a task attempt (#202)."""
+    return result.outcome == 'surface_incomplete' or result.verification == PAGE_DID_NOT_LOAD
+
+
 def _needs_another_pass(result: EngineResult) -> bool:
     """Whether this outcome leaves the row worth dispatching in a later pass."""
     if result.completed:
@@ -4434,12 +4461,16 @@ def _claimable_task_failures(
     state: DailyStateStore,
     catalogue: TaskCatalogue,
 ) -> list[TaskRecord]:
-    """Final failed rows that still have room under their daily limit.
+    """Final failed or unrendered rows that still have room under their daily limit.
 
     A failed dispatch is not always unclaimed work: the search executor can
     record both rounds and then fail only on its return route. When the card is
     already at ``max_per_run``, the day has accounted for it and the failure must
     not keep the night open or be described as claimable (#143).
+
+    A ``surface_incomplete`` row spent no attempt, but the family is still
+    unclaimed: the page never rendered, so the night must stay open for a later
+    run instead of recording the day complete (#202).
 
     A combined sign-in dispatch owns two independent claims, so it is only
     exhausted when both keys have reached their limit. A state read failure is
@@ -4448,7 +4479,7 @@ def _claimable_task_failures(
     """
     failures: list[TaskRecord] = []
     for task in _final_task_records(report.tasks):
-        if task.outcome != 'failed':
+        if task.outcome not in {'failed', 'surface_incomplete'}:
             continue
         keys = _SIGNIN_KEYS if task.key in _SIGNIN_KEYS else {task.key}
         specs = [candidate for candidate in catalogue.allowed if candidate.key in keys]
@@ -5582,6 +5613,34 @@ def _record_failure_frame(
         log.warning('%s', _event('failure_frame_failed', detail=f'{type(exc).__name__}: {exc}'))
         return
     _record_frame(report, artifacts, frame, 'failure', log)
+
+
+def _record_abort_frame(
+    context: RunContext,
+    report: RunReport,
+    artifacts: ArtifactStore,
+    log: logging.Logger,
+    *,
+    abort: RunAborted,
+) -> None:
+    """Keep the screen that triggered a run-level abort (#202).
+
+    The guard's own snapshot is the exact frame that fired; a path built from a
+    reset carries the last frame it saw. Only an abort raised without a snapshot
+    falls back to a fresh capture, and that capture may not itself abort the
+    report a second time.
+    """
+    if 'failure' in report.shots:
+        return
+    if abort.snapshot is not None:
+        _record_frame(report, artifacts, abort.snapshot, 'failure', log)
+        return
+    try:
+        _record_failure_frame(context, report, artifacts, log)
+    except RunAborted as again:
+        detail = f'abort frame: {again.reason}'
+        report.record_artifact_error(detail)
+        log.warning('%s', _event('abort_frame_failed', detail=detail))
 
 
 def _record_dismissals(report: RunReport, payload: dict[str, Any]) -> None:
