@@ -291,6 +291,7 @@ proof and the row is the second signal (`tasks/quiz.py:1084-1125`). The measured
 ```mermaid
 stateDiagram-v2
     state "Daily limit checked before capture (quiz.py:455-468)" as Idle
+    state "Capture, settle surface, resolve row (quiz.py:490-573)" as Settle
     state "Tap row GO (quiz.py:611-617)" as Open
     state "Question page: wait for Coins quiz marker (quiz.py:618-674)" as Question
     state "Enumerate 2/4 OCR options (quiz.py:675-713)" as Options
@@ -304,8 +305,10 @@ stateDiagram-v2
     state "Skipped: daily_limit / row_vanished / row_complete; no action billed (quiz.py:455-468, 557-573)" as Skipped
     state "Failed exit: question_not_arrived / options_not_found / result_not_arrived / go_back_not_found / exit_not_reached / return_failed (quiz.py:642-674, 681-713, 756-788, 827-859, 891-923, 952-976)" as Failed
     [*] --> Idle
-    Idle --> Skipped : daily_limit / row_vanished / row_complete
-    Idle --> Open : under limit
+    Idle --> Skipped : daily_limit
+    Idle --> Settle : under limit
+    Settle --> Skipped : row_vanished / row_complete
+    Settle --> Open : row + action
     Open --> Question : GO tapped
     Question --> Options : question arrived
     Question --> Failed : question_not_arrived
@@ -387,6 +390,7 @@ bounded (`tasks/surprise.py:1479-2070`, `2078-2156`).
 ```mermaid
 stateDiagram-v2
     state "Daily limit checked before capture (surprise.py:961-972)" as Idle
+    state "Capture, settle surface, resolve row (surprise.py:999-1093)" as Settle
     state "Tap row GO, wait for grid (surprise.py:1108-1181)" as Open
     state "Read N/3 counter (surprise.py:1182-1207)" as Counter
     state "Round: pick an unopened distinct tile (surprise.py:1479-2070)" as Round
@@ -400,8 +404,10 @@ stateDiagram-v2
     state "Failed exits: grid_not_arrived / counter_unreadable / next_round_not_arrived / progress_unchanged (surprise.py:1156-1207, 1294-1324, 1434-1453)" as Failed
     state "Lost grid: re-enter shortcut/boost, bounded (surprise.py:2078-2156)" as Lost
     [*] --> Idle
-    Idle --> Skipped : daily_limit / row_vanished / row_complete
-    Idle --> Open : under limit
+    Idle --> Skipped : daily_limit
+    Idle --> Settle : under limit
+    Settle --> Skipped : row_vanished / row_complete
+    Settle --> Open : row + action
     Open --> Counter : grid arrived
     Open --> Failed : grid_not_arrived
     Counter --> Round : counter readable
@@ -438,6 +444,7 @@ is gone at `2/2`.
 ```mermaid
 stateDiagram-v2
     state "Daily limit and badge checked (search.py:422-555)" as Idle
+    state "Capture, settle surface, resolve row (search.py:458-540)" as Settle
     state "Open landing from row GO (search.py:613-631)" as Landing
     state "Find search field (search.py:696-726)" as Field
     state "Type query, submit with IME enter (search.py:728-766)" as Submit
@@ -449,8 +456,10 @@ stateDiagram-v2
     state "Skipped: daily_limit / row_vanished / row_complete; no action billed (search.py:425-435, 531-555)" as Skipped
     state "Failed exits: landing_not_arrived / search_field_not_found / results_not_reached / progress_unchanged / return_failed (search.py:665-726, 800-829, 949-998, 1017-1036)" as Failed
     [*] --> Idle
-    Idle --> Skipped : daily_limit / row_vanished / row_complete
-    Idle --> Landing : round remains
+    Idle --> Skipped : daily_limit
+    Idle --> Settle : round remains
+    Settle --> Skipped : row_vanished / row_complete
+    Settle --> Landing : row + action
     Landing --> Field : landing arrived
     Landing --> Failed : landing_not_arrived
     Field --> Submit : field found
@@ -518,6 +527,7 @@ the claimed-row settlement and the failure exits `unexpected_screen`/`no_change`
 ```mermaid
 stateDiagram-v2
     state "Daily limit checked (browse.py:1077-1088)" as Idle
+    state "Capture, settle surface, resolve row (browse.py:1107-1274)" as Find
     state "Open row GO; wait for invite-only event landing (browse.py:1287-1367)" as Event
     state "Wait dwell / countdown; return via shortcut (browse.py:1369-1523)" as Return
     state "Verify row: claimed badge or live GO (browse.py:1625-1689)" as Verify
@@ -526,8 +536,9 @@ stateDiagram-v2
     state "Failed: no_change / unexpected_screen / progress_unchanged (browse.py:1718-1741)" as Failed
     [*] --> Idle
     Idle --> Skipped : daily_limit
-    Idle --> Event : under limit
-    Event --> Skipped : row_vanished / row_complete
+    Idle --> Find : under limit
+    Find --> Skipped : row_vanished / row_complete
+    Find --> Event : row + action
     Event --> Return : landing reached or dwell bound
     Return --> Verify : coins page proved
     Verify --> Done : row claimed or gone
