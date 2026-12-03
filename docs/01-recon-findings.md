@@ -80,7 +80,7 @@ tile. Rule: every tap follows a fresh screenshot and a label assertion.
   `Coins boost` page in 4/4 trials vs 5/5 populated when warm ([`05-app-knowledge.md`](05-app-knowledge.md) §4b).
 - **Bare `https://www.aliexpress.com/p/coin-index/index.html` ❌:** renders a blank WebView.
 - **Account tab promo card ⚠️:** rotates between coins and coupons; not implemented.
-- **2×2 widget (`AECoin2x2NormalWidget`) ✅:** captured (`from=widget&aewidget_*`); automation descoped (#27).
+- **2×2 widget (`AECoin2x2NormalWidget`) ✅:** captured (`from=widget&aewidget_*`); the row's measured add/launch/credit/remove route is implemented (#204, docs/05 §4g).
 
 ## 7b. Boost-page row geometry and 1080×1920 replay ✅
 

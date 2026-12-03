@@ -1,0 +1,160 @@
+{
+  "issue": 204,
+  "device": {
+    "serial": "192.168.8.65:5555",
+    "product": "T3_US",
+    "timezone": "America/Toronto",
+    "captured_local_date": "2026-12-03",
+    "operator_state": "260 coins, 11-day streak, sheet fully claimed except the widget row"
+  },
+  "source": {
+    "go_sheet": {
+      "file": "/tmp/opencode/issue204/05-sheet-before-add.png",
+      "sha256": "62f29f997b8123f3ff64f3c641ff86be91f30953986765527e05eee4e412ad8c",
+      "size": [1200, 2000],
+      "mode": "RGBA",
+      "captured_at": "2026-12-03T15:16:56Z"
+    },
+    "pin_dialog": {
+      "file": "/tmp/opencode/issue204/06-add-after-0.6s.png",
+      "sha256": "c70f036f81166fc4ac221ed927817a223bb32b248a41e63d4dbffb75c3a29cbf",
+      "size": [1200, 2000],
+      "mode": "RGBA",
+      "captured_at": "2026-12-03T15:16:57Z"
+    },
+    "after_pin_coin_page": {
+      "file": "/tmp/opencode/issue204/11-after-pin-3.0s.png",
+      "sha256": "342ddf6f7198f26ad85239e1203ace9b98714e3db15eb3466661c37ce9b1e59b",
+      "size": [1200, 2000],
+      "mode": "RGBA",
+      "captured_at": "2026-12-03T15:17:22Z"
+    },
+    "home_widget": {
+      "file": "/tmp/opencode/issue204/23-page-left.png",
+      "sha256": "d284361eae6841435d037121a0b5ab4fe3fb145520727de97b4194ea8a938189",
+      "size": [1200, 2000],
+      "mode": "RGBA",
+      "captured_at": "2026-12-03T15:20:05Z"
+    },
+    "claimed_row": {
+      "file": "/tmp/opencode/issue204/26-sheet-widget-visible.png",
+      "sha256": "566c0a17b3f6fe88165835d2b59ea04a5265592a6f1db1767d76ca7867f551aa",
+      "size": [1200, 2000],
+      "mode": "RGBA",
+      "captured_at": "2026-12-03T15:23:45Z"
+    }
+  },
+  "fixtures": {
+    "widget_issue_204_go_sheet.png": {
+      "from": "go_sheet",
+      "sha256": "f463ad5885dec67122c2df0ef69bfe2d704c8be2415ee195ddcf1408f6dbadf9",
+      "transform": "RGBA converted to RGB, top 305 px masked, palette-quantized to 64 colours",
+      "mask": "rectangle (0, 0)-(1200, 305) covering the status bar, the coin balance and the coin-credit band behind the app sheet",
+      "observed_labels": [
+        "Get extra +5 daily",
+        "By checking in with coins widget",
+        "Coins widget",
+        "Add widget & get +1"
+      ]
+    },
+    "widget_issue_204_pin_dialog.png": {
+      "from": "pin_dialog",
+      "sha256": "97f05794e181057272f9b46af20e8b2e938b49b24ff2a560f62fe4261fc9942e",
+      "transform": "RGBA converted to RGB, top 305 px masked, palette-quantized to 64 colours",
+      "mask": "rectangle (0, 0)-(1200, 305) covering the coin balance behind the dimmed app sheet",
+      "observed_labels": [
+        "AliExpress",
+        "Touch & hold the widget to move it around the home screen",
+        "Coins widget",
+        "2 x 2",
+        "Cancel",
+        "Add to home screen"
+      ]
+    },
+    "widget_issue_204_claimed_row.png": {
+      "from": "claimed_row",
+      "sha256": "86f684908fbfc4329a7acc9b01230e8f642c8495609d5b0bee59293262b7c210",
+      "transform": "RGBA converted to RGB, top 460 px masked, palette-quantized to 64 colours",
+      "mask": "rectangle (0, 0)-(1200, 460) covering the coin balance and the coin-credit card",
+      "observed_rows": [
+        "Check in to win Shopping credits",
+        "Visit the page via coins shortcut",
+        "Add & start using our widget"
+      ],
+      "observed_control": "the widget row carries the pale-green claimed pill with a green check and no GO"
+    },
+    "widget_issue_204_home_widget.png": {
+      "from": "home_widget",
+      "sha256": "48995c27d5f17af8a2acff904c9d7a30e92883fe066a4a6298e08b8cfeb3c118",
+      "transform": "RGBA converted to RGB, the widget's balance masked, palette-quantized to 64 colours",
+      "mask": "rectangle (130, 560)-(220, 640) covering the balance inside the placed widget",
+      "observed_labels": [
+        "Day-11 check-in",
+        "Check in now",
+        "5"
+      ]
+    }
+  },
+  "timeline": [
+    {
+      "at": "2026-12-03T15:16:25Z",
+      "what": "GO tapped on 'Add & start using our widget' (bounds [879,1299][1137,1429]); an in-app sheet opens: 'Get extra +5 daily / By checking in with coins widget' with 'Add widget & get +1'"
+    },
+    {
+      "at": "2026-12-03T15:16:56Z",
+      "what": "'Add widget & get +1' tapped (600,1680); mCurrentFocus becomes com.android.launcher3.dragndrop.AddItemActivity, the launcher's CONFIRM_PIN_APPWIDGET dialog"
+    },
+    {
+      "at": "2026-12-03T15:17:22Z",
+      "what": "'Add to home screen' tapped (923,1868); dumpsys appwidget gains id=5 for AECoin2x2NormalWidget under com.android.launcher3; AdcActivity resumes with balance still 260 and the row still offering +1"
+    },
+    {
+      "at": "2026-12-03T15:20:05Z",
+      "what": "tapping the placed widget at (246,478) launches AdcActivity; the widget's own balance then reads 261 (260 -> 261)"
+    },
+    {
+      "at": "2026-12-03T15:23:45Z",
+      "what": "the 'Earn more coins' sheet shows the widget row with the claimed check; balance 261"
+    },
+    {
+      "at": "2026-12-03T15:33:20Z",
+      "what": "Launcher3 deletes widget id=5; AppWidgetServiceImpl logs deleteAppWidgetLocked() and 'Deleted widget id 5 ... pkg:com.android.launcher3'"
+    },
+    {
+      "at": "2026-12-03T15:46Z",
+      "what": "same-day re-read with the widget gone: the sheet still shows the widget row claimed and balance 261"
+    }
+  ],
+  "dumpsys": {
+    "baseline_widgets": [
+      "id=3 com.android.deskclock/com.android.alarmclock.DigitalAppWidgetProvider",
+      "id=2 com.google.android.googlequicksearchbox/com.google.android.googlequicksearchbox.SearchWidgetProvider"
+    ],
+    "after_pin": "id=5 host=HostId{user:0, app:10186, hostId:1024, pkg:com.android.launcher3} provider=ProviderId{user:0, app:10241, cmp:ComponentInfo{com.alibaba.aliexpresshd/com.aliexpress.module.widget.widget.AECoin2x2NormalWidget}}",
+    "removal_log": [
+      "12-03 10:33:20.296 I/AppWidgetServiceImpl( 1126): deleteAppWidgetId() 0",
+      "12-03 10:33:20.297 I/AppWidgetServiceImpl( 1126): deleteAppWidgetLocked() AppWidgetId{5:Host{HostId{user:0, app:10186, hostId:1024, pkg:com.android.launcher3}}:Provider{ProviderId{user:0, app:10241, cmp:ComponentInfo{com.alibaba.aliexpresshd/com.aliexpress.module.widget.widget.AECoin2x2NormalWidget}}}}",
+      "12-03 10:33:20.299 I/AppWidgetServiceImpl( 1126): Deleted widget id 5 for host HostId{user:0, app:10186, hostId:1024, pkg:com.android.launcher3}"
+    ],
+    "final_widgets": [
+      "id=3 com.android.deskclock/com.android.alarmclock.DigitalAppWidgetProvider",
+      "id=2 com.google.android.googlequicksearchbox/com.android.google.androidquicksearchbox.SearchWidgetProvider"
+    ]
+  },
+  "persistence": {
+    "same_day": "the +1 and the claimed row survived removing the widget: the widget was gone at 15:33:20Z and the sheet still read claimed at 15:46Z",
+    "next_day": "not measured; the next eligible sheet read is the operator's (look for 'Add & start using our widget' and whether it carries GO or the claimed check, and read the balance before/after)"
+  },
+  "attempts": {
+    "placement": [
+      "app sheet 'Add widget & get +1' -> Launcher3 AddItemActivity -> 'Add to home screen' (works; id=5 bound)",
+      "adb shell cmd appwidget help (no shell command implementation)",
+      "Launcher3 WidgetPickerActivity (picker only; it adds, it does not remove)"
+    ],
+    "removal": [
+      "Launcher3 long-press -> resize handles; a press-hold-drag to the top-centre Remove target removes the item",
+      "there is no adb per-widget delete; cmd appwidget has no shell command",
+      "input swipe with an immediate move exits edit mode instead of dragging; a held DOWN then MOVE is required"
+    ]
+  }
+}

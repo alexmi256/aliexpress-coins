@@ -17,7 +17,7 @@ Legend: ✅ observed · ⬜ inferred from an observation · ❓ unknown.
 | route | how | settles on | notes |
 |---|---|---|---|
 | **shortcut deep link** ✅ | `am start -a android.intent.action.VIEW -d 'aliexpress://goto?url=https%3A%2F%2Fm.aliexpress.com%2Fp%2Fcoin-index%2Findex.html'` | `AdcActivity` (`coinindex`) | **Primary route.** Works with `coinsPromotion` uninstalled; must target a warm app (§4b). |
-| **widget** ✅ | `AECoin2x2NormalWidget` (`from=widget&aewidget_*`) | `AdcActivity` | Produced `Collect` + inline rows in session 2; descoped (#27). |
+| **widget** ✅ | `AECoin2x2NormalWidget` (`from=widget&aewidget_*`) | `AdcActivity` | The placed 2×2's own tap launches `AdcActivity` and credits the row (measured 2026-12-03, §4g); its in-app add sheet and Launcher3 pin step are recorded there. |
 | **Account card** ⚠️ | Account tab → promo card | varies | Rotates between coins and coupon cards; not implemented. |
 | bare `/p/coin-index/` ❌ | `am start -d https://www.aliexpress.com/p/coin-index/…` | blank WebView | Missing `aliexpress://goto?url=` wrapper. |
 
@@ -46,7 +46,7 @@ after it (both accepted, §4f). The roster is server-driven and rotates between 
 | Turn on notifications | Stay informed when rewards drop | +1 | — | allowed: `notification` (`notifications.py`) |
 | Add a coins shortcut | One tap away from your daily rewards | +1 | — | catalogued `shortcut`; descoped (#27, skipped `no executor`) |
 | **Visit the page via coins shortcut** | Unlock a daily surprise | +1 | — | allowed: `shortcut_visit` (`shortcut.py`); accepts the shortcut sheet, uses the launcher item, verifies +1 and removes the pin (#130, #158) |
-| Add & start using our widget | Add our widget to your homescreen to use | +1 | — | catalogued `widget`; descoped (#27, skipped `no executor`) |
+| Add & start using our widget | Add our widget to your homescreen to use | +1 | — | allowed: `widget` (`widget.py`); `GO` opens an in-app add sheet, the launcher pin binds `AECoin2x2NormalWidget`, the placed widget's tap credits +1, and the executor removes it (#204, §4g) |
 | Search for what you love | Earn by using keywords to explore items | +1 | `0/2` | allowed: `browse` (`search.py`) |
 | View Super discounts | Check out this page for 15 seconds | +1 | — | allowed: `super_discounts` (`browse_wait`, `browse.py`) |
 | Place an order on this page | Each order grants you rewards | — | `0/3` | **refused** (`spending_order`) |
@@ -288,6 +288,64 @@ completed the shortcut row from the inline summary (`187 -> 188` by `balance_del
 Its night was still `incomplete_roster` only because `daily_checkin`, `learn_to_save` and
 `notifications` were not offered in any read; no offered allowed row was left unclaimed.
 
+### 4g. `Add & start using our widget` — measured 2026-12-03 (#204) ✅/⬜/❓
+
+The row's `GO` opens an **in-app sheet** (not the launcher picker, and not the system pin dialog
+first): `Get extra +5 daily` / `By checking in with coins widget` / a 2×2 preview / `Add widget &
+get +1` ([`widget_issue_204_go_sheet.png`](../tests/data/flows/widget_issue_204_go_sheet.png)).
+The sheet's `Add widget & get +1` control then hands off to Launcher3's `AddItemActivity`
+(`android.content.pm.action.CONFIRM_PIN_APPWIDGET`): `AliExpress` / `Touch & hold the widget to move
+it around the home screen` / `Coins widget` / `2 × 2` / `Cancel` / `Add to home screen`
+([`widget_issue_204_pin_dialog.png`](../tests/data/flows/widget_issue_204_pin_dialog.png)). Accepting
+it binds `AECoin2x2NormalWidget` to `com.android.launcher3`; `dumpsys appwidget` gained
+`id=5` with
+`provider=...cmp:ComponentInfo{com.alibaba.aliexpresshd/com.aliexpress.module.widget.widget.AECoin2x2NormalWidget}`.
+
+Placement alone does **not** credit: the coin page returned with balance still `260` and the row
+still offering its `+1` pill. Tapping the placed widget on the home screen launched `AdcActivity`
+([`widget_issue_204_home_widget.png`](../tests/data/flows/widget_issue_204_home_widget.png)); the
+widget's own balance then read `261` (`260 → 261`) and the `Earn more coins` sheet showed the row's
+claimed check with balance `261`
+([`widget_issue_204_claimed_row.png`](../tests/data/flows/widget_issue_204_claimed_row.png)). The
+launch, not the install, is the credit trigger — "start using" is literal.
+
+Removal: Launcher3 has no per-widget adb delete (`adb shell cmd appwidget help` reports "No shell
+command implementation") and the widget picker only adds. A long-press shows resize handles; the item
+is removed by a press-hold-drag onto Launcher3's top-centre `Remove` target.
+`AppWidgetServiceImpl` then logged `deleteAppWidgetLocked()` for `id=5` and
+`Deleted widget id 5 ... pkg:com.android.launcher3`. The final `dumpsys appwidget` held only `id=3`
+(DeskClock) and `id=2` (Google Search), the measured baseline.
+
+| finding | status | evidence |
+|---|---|---|
+| `GO` opens an in-app add sheet with `Add widget & get +1` | ✅ observed | `widget_issue_204_go_sheet.png`, 15:16:56Z |
+| the add control hands off to `AddItemActivity` | ✅ observed | `mCurrentFocus=...AddItemActivity`; `widget_issue_204_pin_dialog.png` |
+| `Add to home screen` binds `AECoin2x2NormalWidget` under launcher3 | ✅ observed | `dumpsys appwidget` `id=5` at 15:17:22Z |
+| placement alone does not credit | ✅ observed | balance `260`, row still unclaimed at 15:17:22Z |
+| a tap on the placed widget launches the app and credits +1 | ✅ observed | widget `260 → 261`; sheet row claimed at 15:23:45Z |
+| removal is a launcher drag; no adb per-widget delete | ✅ observed | mid-drag `Remove` target; `deleteAppWidgetLocked()` at 15:33:20Z |
+| the credit survives removal the same day | ✅ observed | widget gone at 15:33:20Z; sheet re-read still claimed at 15:46Z |
+| the row returns and pays again on the next eligible day | ❓ unknown | operator's next sheet read; no second day measured |
+
+**Executor (implemented).** `coins_widget` is now dispatchable through
+[`tasks/widget.py`](../src/aliexpress_coins/tasks/widget.py) (#204). The executor taps the row's
+`GO`, requires the measured in-app sheet and its explicit `Add widget & get +1` control, accepts
+Launcher3's `Add to home screen`, and proves the binding through `dumpsys appwidget` before it does
+anything else. It then opens the home screen, taps the placed widget's own control, requires the app
+to come foreground, re-reads the balance on the coin page and records only a readable `+1`. It
+removes the widget with the measured long-press drag to the launcher's `Remove` target, proves the
+item left, and reports a removal failure honestly (with the manual fallback) rather than pretending
+the home screen is clean. A pre-existing widget is reused and still removed.
+
+The route was confirmed live end to end on 2026-12-03 (add, bind, launch, `+1`, remove). The
+executor's step sequence is pinned by [`tests/test_tasks_widget.py`](../tests/test_tasks_widget.py)
+against today's frames. A full live executor dispatch was **not** repeated after the measurement
+claimed the row, so the executor's end-to-end dispatch is ⬜ until the next eligible day; the manual
+route it encodes is ✅.
+
+Provenance and the exact `dumpsys`/log lines are in
+[`widget_issue_204_observation.json`](../tests/data/flows/widget_issue_204_observation.json).
+
 ## 5. Reward mechanics ✅
 
 - **Daily check-in (two independent claims) ✅:** streak-row `Collect` (+2 coins, disappears) and
@@ -366,11 +424,16 @@ Its night was still `incomplete_roster` only because `daily_checkin`, `learn_to_
   `Visit the page via coins`, and `AdcActivity` was resumed at the end. The run's own balance shots
   bracket the whole night at `147 -> 152`. Sanitized evidence is in
   `tests/data/flows/shortcut_visit_issue_158_round2.json`.
-- **Launcher items ✅ (descoped #27):** adding earns the task row and a widget visit rendered
+- **Launcher items ✅/⬜:** adding earns the task row and a widget visit rendered
   `Collect`/inline rows in session 2. The `Visit the page via coins shortcut` row is a separate
   numbered family: its observed credit followed a launcher launch, so #158 now creates, uses and
-  removes that one item instead of leaving the row for the operator (#130). The generic shortcut and
-  widget catalogue families remain without executors.
+  removes that one item instead of leaving the row for the operator (#130). The widget row was
+  measured on 2026-12-03 (§4g): its `GO` opens an in-app add sheet, the launcher pin binds
+  `AECoin2x2NormalWidget`, and tapping the placed widget credits +1; the credit survives removing
+  the widget the same day, but whether the row returns tomorrow is ❓. The `widget` executor (#204)
+  now adds, proves the binding, launches, verifies the `+1` and removes the item; a full live
+  dispatch is ⬜ pending the next eligible day. The generic `Add a coins shortcut` family remains
+  without an executor.
 
 ### 5b. Flows walked end to end
 

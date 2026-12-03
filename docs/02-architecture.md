@@ -88,9 +88,10 @@ The nightly walk chooses its next row with
 cost rule rather than reading order:
 
 1. **Category cost**, cheapest and most reliable first: `sign_in`, `quiz`, `browse`, `item_tap`,
-   `browse_wait`, `notification` (then the not-yet-dispatched `shortcut`/`widget`). A one-tap
-   check-in is claimed before a 15-second dwell or an OS notification dialog, so an early budget
-   stop costs the least valuable work.
+   `browse_wait`, `notification`, `shortcut_visit`, then `widget`. The launcher-item rows rank last
+   because they cross into the home screen; the older `shortcut` setup family is still not
+   dispatched. A one-tap check-in is claimed before a 15-second dwell or an OS notification dialog,
+   so an early budget stop costs the least valuable work.
 2. **Catalogue key**, so the same family is ordered the same way on every run.
 3. **Case-folded title and subtitle**, only to break a tie when OCR enumerated two rows for one
    family.
@@ -147,6 +148,7 @@ Architecture decisions are recorded in [`adr/`](adr/README.md).
 
 ## Not built / descoped
 
-- `shortcut` and `widget` task executors and widget-route fallback (catalogued in `specs/tasks.yaml`,
-  skipped as `no executor`; descoped in #27 because the shortcut URI needs no launcher item).
+- The older `shortcut` task executor and widget-route fallback (catalogued in `specs/tasks.yaml`,
+  skipped as `no executor`; descoped in #27 because the shortcut URI needs no launcher item). The
+  measured `widget` executor is implemented (#204).
 - An HTTP/API-first spike (#9; see [`adr/0001`](adr/0001-drive-the-ui-not-the-api.md)).

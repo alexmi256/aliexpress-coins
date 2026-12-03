@@ -85,6 +85,9 @@ APP_ACTIVITY = f'{APP_PACKAGE}/com.aliexpress.app.FirstActivity'
 SHORTCUT_PIN_ID = 'coinsPromotion'
 """The app's pinned ``Coins`` shortcut id (docs/05 §5)."""
 
+COINS_WIDGET_PROVIDER = 'com.alibaba.aliexpresshd/com.aliexpress.module.widget.widget.AECoin2x2NormalWidget'
+"""The measured 2x2 coins widget provider (#204)."""
+
 _PREVIEW_BYTES = 200
 RESTORE_TIMEOUT_SECONDS = 1.5
 """A cleanup write gets a short bound so it cannot outlive the container grace."""
@@ -310,6 +313,21 @@ class AdbDevice:
         if result.returncode != 0:
             return None
         return _coins_shortcut_pinned(result.stdout_text)
+
+    def coins_widget_present(self) -> bool | None:
+        """Whether the 2x2 coins widget is bound to the launcher.
+
+        ``dumpsys appwidget`` lists every registered provider and then the
+        ``Widgets:`` section holds only the bound instances. A readable dump
+        with no ``Widgets:`` section is unreadable (``None``); a readable
+        section without the AliExpress provider on ``com.android.launcher3``
+        proves the widget is absent (``False``). This is the binding proof the
+        widget executor needs, not a claim inferred from a tap (#204).
+        """
+        result = self._run(('adb', '-s', self.serial, 'shell', 'dumpsys', 'appwidget'))
+        if result.returncode != 0:
+            return None
+        return _coins_widget_present(result.stdout_text)
 
     def launch_coins_shortcut(self) -> str:
         """Launch the created ``Coins`` launcher shortcut by its own intent.
@@ -591,6 +609,39 @@ def _coins_shortcut_pinned(output: str) -> bool | None:
         return False
     ids = {part.strip() for part in match.group('ids').split(',') if part.strip()}
     return SHORTCUT_PIN_ID in ids
+
+
+_WIDGET_SECTION = re.compile(r'^Widgets:\s*$', re.MULTILINE)
+_WIDGET_HOSTS = re.compile(r'^Hosts:\s*$', re.MULTILINE)
+_WIDGET_ENTRY = re.compile(r'^\s*\[\d+\]\s+id=', re.MULTILINE)
+
+
+def _coins_widget_present(output: str) -> bool | None:
+    """Read the bound-widget list for the AliExpress 2x2 coins provider.
+
+    Providers are registered for every app whether or not they are on a home
+    screen, so scanning the whole dump would always find the provider and prove
+    nothing. Only the ``Widgets:`` section is evidence. An absent section (or
+    one without a closing ``Hosts:`` marker) means the dump was not readable,
+    never that the widget is absent.
+    """
+    if not output.strip():
+        return None
+    section_match = _WIDGET_SECTION.search(output)
+    if section_match is None:
+        return None
+    after = output[section_match.end() :]
+    hosts_match = _WIDGET_HOSTS.search(after)
+    if hosts_match is None:
+        return None
+    section = after[: hosts_match.start()]
+    starts = [match.start() for match in _WIDGET_ENTRY.finditer(section)]
+    starts.append(len(section))
+    for index, start in enumerate(starts[:-1]):
+        block = section[start : starts[index + 1]]
+        if COINS_WIDGET_PROVIDER in block and 'pkg:com.android.launcher3' in block:
+            return True
+    return False
 
 
 def _package_installed(output: str) -> bool:

@@ -497,6 +497,7 @@ class _GestureDevice:
         self.keys: list[str] = []
         self.texts: list[str] = []
         self.swipes: list[tuple[int, int, int, int, int]] = []
+        self.drags: list[tuple[int, int, int, int, int]] = []
 
     def tap(self, x: int, y: int) -> None:
         self.taps.append((x, y))
@@ -509,6 +510,9 @@ class _GestureDevice:
 
     def swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int) -> None:
         self.swipes.append((x1, y1, x2, y2, duration_ms))
+
+    def draganddrop(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int) -> None:
+        self.drags.append((x1, y1, x2, y2, duration_ms))
 
 
 def test_press_key_logs_once_and_does_not_move_the_tap_counter() -> None:
@@ -606,3 +610,32 @@ def test_swipe_dry_run_suppresses_the_device_and_rejects_bad_arguments() -> None
         controller.swipe((600, 1500), (600, 800), why='   ')
     with pytest.raises(InputError, match='cannot swipe'):
         _controller(_FakeDevice()).swipe((600, 1500), (600, 800), why='search')
+
+
+def test_drag_clamps_both_endpoints_and_reports_a_held_gesture() -> None:
+    device = _GestureDevice()
+    controller = _controller(device)
+
+    record = controller.drag((0, 3000), (1200, -100), why='remove the widget', label='Coins widget')
+
+    assert record.clamped == ((48, 1952), (1152, 48))
+    assert record.requested == ((0, 3000), (1200, -100))
+    assert record.as_dict()['event'] == 'drag'
+    assert device.drags == [(48, 1952, 1152, 48, 3000)]
+    assert controller.drag_count == 1
+
+
+def test_drag_dry_run_suppresses_the_device_and_rejects_bad_arguments() -> None:
+    device = _GestureDevice()
+    controller = _controller(device, dry_run=True)
+
+    record = controller.drag((600, 1500), (620, 260), why='remove the widget', duration_ms=2000)
+    assert record.suppressed is True
+    assert device.drags == []
+
+    with pytest.raises(ValueError, match='duration must be positive'):
+        controller.drag((600, 1500), (620, 260), why='remove', duration_ms=0)
+    with pytest.raises(ValueError, match='reason is required'):
+        controller.drag((600, 1500), (620, 260), why='   ')
+    with pytest.raises(InputError, match='cannot drag and drop'):
+        _controller(_FakeDevice()).drag((600, 1500), (620, 260), why='remove')
