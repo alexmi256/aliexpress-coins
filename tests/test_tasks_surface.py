@@ -674,10 +674,13 @@ def test_a_visible_title_without_a_legible_control_still_gets_the_one_refresh(
     )
 
     assert routes.routes == [SurfaceRoute.SHORTCUT, SurfaceRoute.SHORTCUT]
-    assert roster.surface_variant is Surface.ROWS_PRESENT
-    assert roster.variants_seen == (Surface.ROWS_PRESENT, Surface.ROWS_PRESENT)
+    # A title with no per-row action is an entry-point summary under the #215
+    # structural rule, not a dispatchable roster and not a partial row.
+    assert roster.surface_variant is Surface.INLINE_SUMMARY
+    assert roster.variants_seen == (Surface.INLINE_SUMMARY, Surface.INLINE_SUMMARY)
     assert roster.refresh_attempted is True
     assert roster.nothing_available
+    assert roster.inline_summary is True
 
 
 def test_an_empty_boost_page_refreshes_once_and_uses_the_warm_re_entry(

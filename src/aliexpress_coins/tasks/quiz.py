@@ -80,13 +80,13 @@ from aliexpress_coins.tasks.quiz_bank import (
     match_option,
 )
 from aliexpress_coins.tasks.surface import (
-    COIN_PAGE_MARKERS,
     REDEEM_MARKER,
     RouteFirer,
     SurfaceRoute,
     contains_text,
     has_task_rows,
     is_boost_page,
+    is_coin_page,
     is_empty_boost,
     is_task_surface,
 )
@@ -1675,7 +1675,7 @@ def _is_task_surface(snapshot: Snapshot) -> bool:
 
 
 def _is_coin_page(snapshot: Snapshot) -> bool:
-    return all(contains_text(snapshot, marker) for marker in COIN_PAGE_MARKERS)
+    return is_coin_page(snapshot)
 
 
 def _on_coin_page(snapshot: Snapshot) -> bool:

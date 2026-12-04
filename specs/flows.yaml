@@ -387,8 +387,8 @@ flows:
         status: reproduced
         surfaces: [coin_page]
         identify:
+          - Coins
           - Daily coins
-          - Coins credits to redeem
         control: none
         fixture: tests/data/flows/coins_quiz_exit_coin_page.png
 

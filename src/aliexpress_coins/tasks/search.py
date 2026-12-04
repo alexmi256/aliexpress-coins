@@ -69,10 +69,8 @@ from aliexpress_coins.tasks.discovery import BoostList, DiscoveryRoute, RosterEn
 from aliexpress_coins.tasks.dispatch import authorization_of
 from aliexpress_coins.tasks.errors import TaskError
 from aliexpress_coins.tasks.surface import (
-    COIN_PAGE_MARKERS,
     RouteFirer,
     SurfaceRoute,
-    contains_text,
     has_task_rows,
     is_boost_page,
     is_search_landing,
@@ -1212,10 +1210,6 @@ def _allowed_spec(entry: RosterEntry) -> AllowedTaskSpec:
 
 def _is_task_surface(snapshot: Snapshot) -> bool:
     return is_task_surface(snapshot)
-
-
-def _is_coin_page(snapshot: Snapshot) -> bool:
-    return all(contains_text(snapshot, marker) for marker in COIN_PAGE_MARKERS)
 
 
 def _wait_for_surface(

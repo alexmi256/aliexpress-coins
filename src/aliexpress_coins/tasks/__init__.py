@@ -62,6 +62,7 @@ from aliexpress_coins.tasks.surface import (
     Surface,
     SurfaceRoute,
     classify_surface,
+    is_coin_page,
     is_task_surface,
 )
 
@@ -101,6 +102,7 @@ __all__ = [
     'discover_roster',
     'enumerate_roster',
     'is_boost_page',
+    'is_coin_page',
     'is_empty_boost',
     'is_inline_summary',
     'is_task_surface',

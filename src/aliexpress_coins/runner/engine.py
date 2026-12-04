@@ -131,14 +131,14 @@ from aliexpress_coins.tasks.quiz import run_quiz_task
 from aliexpress_coins.tasks.search import run_search_task
 from aliexpress_coins.tasks.shortcut import run_shortcut_visit_task
 from aliexpress_coins.tasks.signin import claim_daily_signins, read_coin_balance
+
+# ``is_coin_page`` is the one structural identity; do not re-spell it here (#215).
 from aliexpress_coins.tasks.surface import (
-    COIN_PAGE_MARKERS,
     RouteFirer,
     Surface,
     SurfaceRoute,
     classify_surface,
-    contains_text,
-    is_boost_page,
+    is_coin_page,
     is_logged_out,
 )
 from aliexpress_coins.tasks.surprise import run_surprise_task
@@ -5895,7 +5895,7 @@ def _capture(source: CaptureSource) -> Snapshot:
 
 
 def _on_coin_page(snapshot: Snapshot) -> bool:
-    return all(contains_text(snapshot, marker) for marker in COIN_PAGE_MARKERS) and not is_boost_page(snapshot)
+    return is_coin_page(snapshot)
 
 
 def _geometry(snapshot: Snapshot) -> dict[str, object]:

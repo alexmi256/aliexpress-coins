@@ -36,7 +36,6 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
@@ -45,6 +44,11 @@ from enum import StrEnum
 from aliexpress_coins.control.controller import LOGGER_NAME, Controller, TapRecord
 from aliexpress_coins.control.errors import PopupUnclosable
 from aliexpress_coins.control.popups import DismissReport, PopupCorpus, dismiss_after
+from aliexpress_coins.perception.coin_page import (
+    BALANCE_BOTTOM_FRACTION,
+    BALANCE_TOP_FRACTION,
+    find_balance_number,
+)
 from aliexpress_coins.perception.layout import Row, find_action_in_row, group_rows, group_sections, row_of
 from aliexpress_coins.perception.matching import (
     DEFAULT_MIN_OCR_SCORE,
@@ -61,7 +65,6 @@ from aliexpress_coins.tasks.catalogue import DispatchAuthorization, TaskCategory
 from aliexpress_coins.tasks.discovery import DiscoveryRoute, open_boost_list
 from aliexpress_coins.tasks.errors import TaskError
 from aliexpress_coins.tasks.surface import (
-    COIN_PAGE_MARKERS,
     REDEEM_MARKER,
     STREAK_CARD_HEIGHT_RATIO,
     STREAK_CONTROL_LABELS,
@@ -70,6 +73,7 @@ from aliexpress_coins.tasks.surface import (
     classify_surface,
     contains_text,
     is_boost_page,
+    is_coin_page,
 )
 
 __all__ = [
@@ -154,15 +158,10 @@ sharing it was the #84 failure.
 DEFAULT_VERIFY_INTERVAL = 1.0
 """How often to capture while waiting for the post-claim frame."""
 
-BALANCE_TOP_FRACTION = 0.03
-BALANCE_BOTTOM_FRACTION = 0.25
-"""The measured balance band: a bare number in the top quarter of the coin page.
-
-The lower bound skips the status bar. docs/01-recon-findings.md §3 records the
-balance as the only bare number in the top 25% of the screen, which is what
-keeps a ``+3~6`` reward badge from being read as a balance. Fractions of the
-frame, not stored pixels, so the rule ports to another geometry.
-"""
+# ``BALANCE_TOP_FRACTION`` / ``BALANCE_BOTTOM_FRACTION`` are re-exported from
+# :mod:`aliexpress_coins.perception.coin_page`. The balance is no longer just
+# the only bare number in the top quarter: the same reader requires the wallet
+# row's ``worth C$…`` anchor (issue #215).
 
 _COIN_PAGE_SURFACES = frozenset({Surface.ROWS_PRESENT, Surface.ROWS_ABSENT, Surface.INLINE_SUMMARY})
 """The only surfaces whose balance band can prove a genuine zero.
@@ -170,8 +169,6 @@ _COIN_PAGE_SURFACES = frozenset({Surface.ROWS_PRESENT, Surface.ROWS_ABSENT, Surf
 The boost page also renders the balance, but its top quarter can carry a
 control numeral such as ``0``. A zero read there is not evidence (issue #94).
 """
-
-_BARE_NUMBER = re.compile(r'^\s*(\d{1,3}(?:,\d{3})*|\d+)\s*$')
 
 
 class SigninOutcome(StrEnum):
@@ -388,24 +385,18 @@ def find_boost_control(snapshot: Snapshot) -> tuple[Row | None, TextBox | None]:
 
 
 def read_coin_balance(snapshot: Snapshot) -> float | None:
-    """Read the raw coin balance when the frame renders it, else ``None``.
+    """Read the wallet balance only when the frame proves where it sits.
 
-    This keeps the measured rule — the only bare number in the top quarter —
-    without classifying the surface. Safety and report callers already know
-    their surface; claim paths use :func:`read_balance` so a zero can be trusted
-    only when the frame is a validated coin page.
+    A lone numeral is not a balance. The frame must be the coin page (or its
+    boost sheet, whose header still carries the wallet figure), and the bare
+    number must have a ``worth C$…`` line just below it on the same row. That
+    separates the balance from a ``0/2`` badge, a ``+5`` pill or a control's
+    value (issue #215). Claim paths use :func:`read_balance` so a zero can be
+    trusted only when the frame is a validated coin page.
     """
-    top = snapshot.height * BALANCE_TOP_FRACTION
-    bottom = snapshot.height * BALANCE_BOTTOM_FRACTION
-    for box in sorted(snapshot.boxes, key=lambda item: (item.bbox[1], item.bbox[0])):
-        if box.score < DEFAULT_MIN_OCR_SCORE:
-            continue
-        if not top <= box.center[1] <= bottom:
-            continue
-        match = _BARE_NUMBER.match(box.text)
-        if match is not None:
-            return float(match.group(1).replace(',', ''))
-    return None
+    if not (is_coin_page(snapshot) or is_boost_page(snapshot)):
+        return None
+    return find_balance_number(snapshot)
 
 
 def read_balance(snapshot: Snapshot) -> BalanceReading:
@@ -1033,7 +1024,7 @@ def _streak_visible(snapshot: Snapshot) -> bool:
     finished leaving the previous surface", which is the difference between a
     control that is absent and one that has not rendered yet (#84).
     """
-    return bool(_streak_rows(snapshot)) or all(contains_text(snapshot, marker) for marker in COIN_PAGE_MARKERS)
+    return bool(_streak_rows(snapshot)) or is_coin_page(snapshot)
 
 
 def _is_task_row(row: Row) -> bool:
@@ -1092,7 +1083,7 @@ def _verify_boost_until(
         if row is None:
             # A still-loaded boost page, or the coin page whose inline row is
             # now gone, is proof the row was claimed. Any other page is not.
-            if is_boost_page(frame) or all(contains_text(frame, marker) for marker in COIN_PAGE_MARKERS):
+            if is_boost_page(frame) or is_coin_page(frame):
                 return 'absent_boost_row', after
         elif action is None or _row_has(row, BOOST_CLAIMED_LABELS):
             return 'claimed_marker', after

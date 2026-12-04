@@ -39,7 +39,9 @@ does this, and the diagram follows it:
    `runner/device.py:212-302`; defaults `AECOINS_APP_SETTLE_SECONDS=10 s`,
    `AECOINS_SETTLE_SECONDS=1 s` at `runner/config.py:163-166`).
 3. Start normalisation resets a non-coins first frame to the known-good coins page
-   (`runner/engine.py:1159-1167`, `_normalise_start()` at `5551-5598`).
+   (`runner/engine.py:1159-1167`, `_normalise_start()` at `5551-5598`). Known-good means the
+   structural identity `Coins` + `Daily coins` + a wallet balance line (or the staged old
+   `Coins credits to redeem` row), not a rotating promo row (`tasks/surface.py`, #215).
 4. The first run of a local day forces and proves a reload when the **pre-normalisation** frame
    was already a known-good coins page, with one optional cold start
    (`runner/engine.py:1168-1183`, `_refresh_day_boundary()` at `5405-5501`). A dirty start that
