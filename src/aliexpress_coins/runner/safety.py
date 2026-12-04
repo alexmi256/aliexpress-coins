@@ -14,15 +14,19 @@ whole run:
   fails, the run aborts with the original screen (#83).
 * ``dangerous_control`` — a short buy / checkout / cart / redeem action label
   (a button caption, not the same vocabulary inside a sentence) is visible while
-  a task is running. A known product detail page is a legitimate task
-  destination, not a task surface: its unavoidable ``Add to cart`` / ``Buy now``
-  buttons are withheld from action and the executor retreats with BACK, so they
-  do not abort the night (docs/07 §product detail). A headerless card page is
-  ambiguous between the scrolled surprise grid and the app's lost feed; the
-  surprise executor may have the guard defer those two measured captions until
-  its action history proves which surface it is. A purchase control on the
-  surprise grid or the boost sheet is still a live control, and any other
-  spending or redeem control on either destination still aborts.
+  a task is running. The app's fixed bottom navigation (``Home · Shop · BUY ·
+  Cart · Account``) is chrome, not a task surface: when its labels prove the
+  band is present, controls inside that band are excluded by place, so the
+  literal ``BUY`` tab cannot abort the night. A known product detail page is a
+  legitimate task destination, not a task surface: its unavoidable ``Add to
+  cart`` / ``Buy now`` buttons are withheld from action and the executor retreats
+  with BACK, so they do not abort the night (docs/07 §product detail). A
+  headerless card page is ambiguous between the scrolled surprise grid and the
+  app's lost feed; the surprise executor may have the guard defer those two
+  measured captions until its action history proves which surface it is. A
+  purchase control on the surprise grid or the boost sheet is still a live
+  control, and any other spending or redeem control on either destination still
+  aborts.
 * ``balance_decreased`` — a readable coin-page balance is lower than the baseline
   recorded before the first task. Coins only go up in an authorised run, so a
   decrease proves something acted outside the policy.
@@ -139,6 +143,52 @@ _SURPRISE_TASK_KEY = 'surprise_items'
 
 _SEARCH_TASK_KEY = 'search_for_what_you_love'
 """The only task that may legitimately sit on the search landing."""
+
+_NAVIGATION_TAB_LABELS = frozenset({'home', 'shop', 'buy', 'cart', 'account'})
+"""The labels on the app's fixed bottom navigation (``Home · Shop · BUY · Cart · Account``).
+
+A literal ``BUY`` tab is chrome on every page, not a purchase control on the
+task surface. The band is only excluded when these labels prove it is present.
+"""
+
+_NAVIGATION_MIN_LABELS = 3
+"""How many distinct tab labels must be visible before the band is trusted."""
+
+_NAVIGATION_MIN_CENTRE_FRACTION = 0.80
+"""Tab-label centres must sit below this fraction of the frame height.
+
+The measured home-feed row centres are at 0.936-0.947 of a 2000 px frame; the
+margin accommodates a taller navigation bar at another geometry.
+"""
+
+_NAVIGATION_MAX_ROW_HEIGHT_FRACTION = 0.06
+"""The tab labels must form one row, not labels scattered down the frame."""
+
+_NAVIGATION_CLUSTER_HEIGHT_RATIO = 1.0
+"""How close two tab-label baselines must be to share the navigation row.
+
+The distance is a multiple of the frame's median candidate label height, not the
+taller label's own height. A taller content label above the row ends higher and
+cannot bridge itself into the bottom cluster or widen the band upward.
+"""
+
+_NAVIGATION_MAX_LABEL_HEIGHT_RATIO = 1.3
+"""A tab label may be at most this multiple of the median candidate height.
+
+The measured navigation labels are 20-28 px tall around a 25.5 px median. A
+taller ``Home`` or ``Shop`` from page content is rejected before the band bounds
+are computed, so it cannot stretch the band over a content-area control.
+"""
+
+_NAVIGATION_MIN_WIDTH_FRACTION = 0.5
+"""The tab labels must span most of the frame's width, left tab to right tab."""
+
+_NAVIGATION_BAND_PADDING_RATIO = 0.5
+"""Vertical padding on each side of the label row, as a fraction of its height.
+
+The measured label row is 46 px tall and the tap pill is taller than the word;
+half a row height covers the icon/pill without swallowing the content above.
+"""
 
 
 class AbortCode(StrEnum):
@@ -363,9 +413,10 @@ class SafetyGuard:
         if self.task_running:
             matches = _dangerous_control_matches(snapshot, self.catalogue, task_key=self._task_key)
             if matches:
-                _box, span = matches[0]
+                box, span = matches[0]
                 label = ' '.join(span.split())
-                reason = f'a {label!r} control appeared while {self._task_label or "a task"} was running'
+                position = _control_position(snapshot, box)
+                reason = f'a {label!r} control appeared {position} while {self._task_label or "a task"} was running'
                 if self._defer_surprise_control(snapshot, matches):
                     self._pending_surprise_control = (reason, report, snapshot)
                 else:
@@ -488,8 +539,9 @@ def find_control_captions(snapshot: Snapshot) -> tuple[TextBox, ...]:
     exemption is applied. The guard consumes the paired captions internally so
     it can drop exempt controls, and the surprise executor consumes these boxes
     to tell a caption painted inside a product photograph from page chrome
-    (#139). A box returned here is not by itself evidence that the run must
-    abort.
+    (#139). The app's fixed bottom-navigation band is excluded by place, so a
+    nav ``BUY`` tab is not returned; a box here is still not by itself evidence
+    that the run must abort.
     """
     return tuple(box for box, _caption, _span in _control_captions(snapshot, skip_ids=frozenset()))
 
@@ -505,15 +557,19 @@ def find_dangerous_controls(
     A control is one OCR line whose box is caption-sized relative to the
     frame's median text height and whose whole normalised text is an action
     caption, optionally followed by a bounded price/count/separator. A wrapped
-    two-line caption is recovered from its row. The known surprise-item product
-    detail page is exempt for its two purchase buttons because the task visits
-    that page deliberately and never taps them. A headerless card page is
-    ambiguous between the scrolled surprise grid and the app's lost feed; the
-    guard reports the safe captions there, and the surprise executor may have the
-    guard defer them until its action history proves which surface it is. Any
-    other dangerous control on that surface still aborts. With a catalogue, the
-    labels of *denied* task rows are exempt (policy refuses those rows); a
-    purchase label beside an allowed row is still a live control.
+    two-line caption is recovered from its row. The app's fixed bottom
+    navigation (``Home · Shop · BUY · Cart · Account``) is chrome, not a task
+    surface: when its tab labels prove the band is present, controls inside that
+    band are excluded by place. A purchase control in the content area above it
+    is still live. The known surprise-item product detail page is exempt for its
+    two purchase buttons because the task visits that page deliberately and
+    never taps them. A headerless card page is ambiguous between the scrolled
+    surprise grid and the app's lost feed; the guard reports the safe captions
+    there, and the surprise executor may have the guard defer them until its
+    action history proves which surface it is. Any other dangerous control on
+    that surface still aborts. With a catalogue, the labels of *denied* task rows
+    are exempt (policy refuses those rows); a purchase label beside an allowed
+    row is still a live control.
 
     On the surprise grid the caption can be text painted inside a merchant's
     product photograph, which is not a control the run can press (#139). Those
@@ -558,12 +614,21 @@ def _control_captions(
     allowed to shadow another caption in the same row. The surprise executor
     passes no predicate: it wants every painted caption so it can map it to a
     product card (#139).
+
+    The fixed bottom-navigation band is skipped before any match is considered.
+    Its presence is derived from the tab labels themselves, so a frame without
+    those labels keeps every caption live; this scopes the scan by place rather
+    than dropping a ``BUY`` spelling everywhere.
     """
     median_height = _median_text_height(snapshot)
+    band = _navigation_band(snapshot)
+    skipped_ids = set(skip_ids)
+    if band is not None:
+        skipped_ids.update(id(box) for box in snapshot.boxes if _inside_navigation_band(box, band))
     found: list[tuple[TextBox, str, str]] = []
     found_ids: set[int] = set()
     for box in snapshot.boxes:
-        if id(box) in skip_ids or box.score < DEFAULT_MIN_OCR_SCORE:
+        if id(box) in skipped_ids or box.score < DEFAULT_MIN_OCR_SCORE:
             continue
         text = normalize(box.text)
         if not text:
@@ -582,7 +647,7 @@ def _control_captions(
     for row in group_rows(snapshot.boxes, snapshot.geometry):
         if any(id(box) in found_ids for box in row.boxes):
             continue
-        visible = [box for box in row.boxes if id(box) not in skip_ids]
+        visible = [box for box in row.boxes if id(box) not in skipped_ids]
         candidate = next(
             (box for box in visible if box.score >= DEFAULT_MIN_OCR_SCORE and normalize(box.text)),
             None,
@@ -590,9 +655,10 @@ def _control_captions(
         if candidate is None or not _is_control_box(candidate, median_height):
             continue
         # Only the boxes the caller did not skip may spell the row caption.
-        # Otherwise a photo caption's sidecar price, or the unskipped half of a
-        # wrapped caption, would be attributed to a different box and abort on
-        # the very text this exemption is meant to ignore (#139).
+        # Otherwise a photo caption's sidecar price, the unskipped half of a
+        # wrapped caption, or a nav tab would be attributed to a different box
+        # and abort on the very text this exemption is meant to ignore (#139,
+        # #217).
         span = ' '.join(box.text.strip() for box in visible).strip()
         caption = _control_caption(normalize(span))
         if caption is None or (exempt is not None and exempt(caption)):
@@ -600,6 +666,82 @@ def _control_captions(
         found.append((candidate, caption, span))
 
     return tuple(found)
+
+
+def _navigation_band(snapshot: Snapshot) -> tuple[float, float] | None:
+    """The app's fixed bottom-navigation band, or ``None`` when it is absent.
+
+    The band is derived from the frame, never from a stored pixel row: the
+    nav-like labels are clustered by baseline using the median candidate label
+    height, after rejecting labels much taller than that median; the bottom-most
+    cluster with at least three distinct tab labels spread across most of the
+    frame width is the navigation row. Its top and bottom are that row extended
+    by half its height. A frame that merely contains the word ``BUY`` somewhere,
+    or a single ``Home`` label, has no band and keeps its purchase controls live;
+    a stray ``Home`` in the content above the real row neither disables the band
+    nor widens it.
+    """
+    height = snapshot.height
+    if height <= 0:
+        return None
+    candidates = [
+        box
+        for box in snapshot.boxes
+        if box.score >= DEFAULT_MIN_OCR_SCORE
+        and normalize(box.text) in _NAVIGATION_TAB_LABELS
+        and box.center[1] >= height * _NAVIGATION_MIN_CENTRE_FRACTION
+    ]
+    if not candidates:
+        return None
+    typical_height = statistics.median(box.height for box in candidates)
+    candidates = [box for box in candidates if box.height <= typical_height * _NAVIGATION_MAX_LABEL_HEIGHT_RATIO]
+    typical_height = statistics.median(box.height for box in candidates)
+    ordered = sorted(candidates, key=lambda box: box.bbox[3])
+    clusters: list[list[TextBox]] = []
+    for box in ordered:
+        if clusters:
+            previous = clusters[-1][-1]
+            if box.bbox[3] - previous.bbox[3] <= typical_height * _NAVIGATION_CLUSTER_HEIGHT_RATIO:
+                clusters[-1].append(box)
+                continue
+        clusters.append([box])
+
+    for cluster in reversed(clusters):
+        if len({normalize(box.text) for box in cluster}) < _NAVIGATION_MIN_LABELS:
+            continue
+        top = min(box.bbox[1] for box in cluster)
+        bottom = max(box.bbox[3] for box in cluster)
+        if bottom - top > height * _NAVIGATION_MAX_ROW_HEIGHT_FRACTION:
+            continue
+        left = min(box.bbox[0] for box in cluster)
+        right = max(box.bbox[2] for box in cluster)
+        if right - left < snapshot.width * _NAVIGATION_MIN_WIDTH_FRACTION:
+            continue
+        margin = (bottom - top) * _NAVIGATION_BAND_PADDING_RATIO
+        return max(0.0, top - margin), min(float(height), bottom + margin)
+    return None
+
+
+def _inside_navigation_band(box: TextBox, band: tuple[float, float]) -> bool:
+    """Whether ``box`` sits in the derived bottom-navigation band."""
+    return band[0] <= box.center[1] <= band[1]
+
+
+def _control_position(snapshot: Snapshot, box: TextBox) -> str:
+    """Name a matched control's vertical place, including the navigation band.
+
+    The abort record must be verifiable without pulling frames: the operator
+    sees the matched span (the caller quotes it) and this y-position, and can
+    tell a chrome false positive from a content control.
+    """
+    _, y = box.center
+    fraction = y / max(1, snapshot.height)
+    band = _navigation_band(snapshot)
+    if band is None:
+        return f'at y={y:.0f} ({fraction:.2f} of frame), with no navigation band detected'
+    top, bottom = band
+    where = 'inside' if _inside_navigation_band(box, band) else 'outside'
+    return f'at y={y:.0f} ({fraction:.2f} of frame), {where} the navigation band (y {top:.0f}-{bottom:.0f})'
 
 
 def _product_imagery_caption_ids(snapshot: Snapshot, task_key: str | None) -> set[int]:
