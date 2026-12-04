@@ -85,8 +85,8 @@ flowchart TD
 |---|---|---|
 | home feed | `AliExpress` logo + category tabs + bottom nav | coin page also says `Coins` |
 | account page | `My orders`, `History`, `Wishlist`, `Coupons` | — |
-| **coin page** | `Coins` + `Daily coins` + `Coins credits to redeem` | Account page shows `Coins` without `Daily coins` |
-| **inline summary** | the coin-page markers + `N days streak` + **no catalogued task row with its own `GO`** | the old coin page also shows day chips and `Days streak`; a real `GO` row keeps it a dispatchable coin page (#183) |
+| **coin page** | `Coins` + `Daily coins` + wallet balance (`<n>` with `worth C$…` below it) or the older `Coins credits to redeem` row | Account page shows `Coins` without `Daily coins`; a loading frame lacks the balance line |
+| **inline summary** | the coin-page markers + an unfinished catalogued task title + **no own `GO` on that row** | the old coin page also shows day chips and `Days streak`; a real `GO` row keeps it a dispatchable coin page (#183). An all at-target/checkmarked page is a claimed roster, not a summary. The 2026-12-04 layout has no `days streak` caption, so the caption is not the discriminator (#215) |
 | **coins boost / earn more coins** | `Coins boost` or `Earn more coins` + at least one task title; the action reads `GO`/`GD`/`OD` on the pale-yellow control | empty state shares the header; the header rename is not a colour/style change (#183) |
 | coins boost empty | `Coins boost` / `Earn more coins` + `There's nothing here yet` | red header is style, not marker |
 | quiz / quiz result | `Coins quiz` + 2 or 4 OCR options / `Correct answer:` + `Your answer:` | never assume option count |

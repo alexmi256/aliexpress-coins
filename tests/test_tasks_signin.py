@@ -178,6 +178,7 @@ def _streak_frame(
     ]
     if balance is not None:
         boxes.append(_box(balance, 149, 305, 285, 404))
+        boxes.append(_box('worth C$0.40', 40, 421, 362, 482))
     if collect:
         boxes.append(_box('Collect', 854, 1067, 1041, 1119))
     if tomorrow:
@@ -212,6 +213,18 @@ def _boost_without_action(base: Snapshot) -> Snapshot:
 
 def _with_box(snapshot: Snapshot, box: TextBox) -> Snapshot:
     return _rebox(snapshot, (*snapshot.boxes, box))
+
+
+def _with_balance(snapshot: Snapshot, value: str) -> Snapshot:
+    """Add a wallet numeral with the ``worth`` anchor its row must carry."""
+    return _rebox(
+        snapshot,
+        (
+            *snapshot.boxes,
+            _box(value, 200, 120, 300, 180),
+            _box('worth C$0.40', 200, 190, 460, 240),
+        ),
+    )
 
 
 def _redeem(snapshot: Snapshot) -> Snapshot:
@@ -256,7 +269,9 @@ def frames(engine: RapidOcrEngine) -> dict[str, Snapshot]:
 def test_read_coin_balance_reads_the_only_bare_number_in_the_top_quarter() -> None:
     snapshot = _snapshot(
         _box('Coins', 101, 194, 254, 242),
+        _box('Daily coins', 66, 704, 319, 762),
         _box('1,240', 149, 305, 285, 404),
+        _box('worth C$18.10', 40, 421, 362, 482),
         _box('+3~6', 332, 852, 512, 903),
     )
 
@@ -1039,7 +1054,7 @@ def test_claim_boost_checkin_ignores_a_zero_from_a_boost_page_baseline(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A lone control zero on the boost page is not a genuine balance baseline."""
-    before = _with_box(frames['real_boost'], _box('0', 200, 120, 300, 180))
+    before = _with_balance(frames['real_boost'], '0')
     after = _boost_without_row(frames['real_boost'])
     state = _state(tmp_path)
     caplog.set_level(logging.WARNING)
@@ -1071,7 +1086,7 @@ def test_claim_boost_checkin_does_not_store_a_bare_zero_after_an_unreadable_base
 ) -> None:
     """The #94 pair: unreadable before, a bare ``0`` after, still no stored zero."""
     before = frames['real_boost']
-    after = _with_box(_boost_without_row(before), _box('0', 200, 120, 300, 180))
+    after = _with_balance(_boost_without_row(before), '0')
     state = _state(tmp_path)
     caplog.set_level(logging.WARNING)
 
@@ -1099,8 +1114,8 @@ def test_claim_boost_checkin_records_a_readable_balance_when_none_was_stored(
     corpus: PopupCorpus,
     tmp_path: Path,
 ) -> None:
-    before = _with_box(frames['boost'], _box('55', 200, 120, 300, 180))
-    after = _with_box(_boost_without_row(frames['boost']), _box('56', 200, 120, 300, 180))
+    before = _with_balance(frames['boost'], '55')
+    after = _with_balance(_boost_without_row(frames['boost']), '56')
     state = _state(tmp_path)
     assert state.snapshot().last_balance is None
 
@@ -1251,8 +1266,8 @@ def test_claim_boost_checkin_accepts_a_balance_delta(
     corpus: PopupCorpus,
     tmp_path: Path,
 ) -> None:
-    before = _with_box(frames['boost'], _box('40', 200, 120, 300, 180))
-    after = _with_box(frames['boost'], _box('42', 200, 120, 300, 180))
+    before = _with_balance(frames['boost'], '40')
+    after = _with_balance(frames['boost'], '42')
 
     result = claim_boost_checkin(
         _controller(_RecordingDevice(), before),
@@ -1776,8 +1791,8 @@ def test_claim_daily_signins_claims_only_the_open_boost_when_the_streak_is_done(
     tmp_path: Path,
 ) -> None:
     coin_page = _streak_frame(frames['coins'], collect=False, tomorrow=True)
-    boost = _with_box(frames['boost'], _box('40', 200, 120, 300, 180))
-    boost_after = _with_box(_boost_without_row(frames['boost']), _box('41', 200, 120, 300, 180))
+    boost = _with_balance(frames['boost'], '40')
+    boost_after = _with_balance(_boost_without_row(frames['boost']), '41')
     state = _state(tmp_path)
     state.record(STREAK_KEY)
     device = _RecordingDevice()

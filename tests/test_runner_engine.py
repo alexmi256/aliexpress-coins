@@ -378,6 +378,7 @@ def _coin_frame(balance: str = '1,240') -> Snapshot:
         _box('Coins credits to redeem', 100, 330, 700, 380),
         _box('Daily coins', 100, 560, 500, 610),
         _box(balance, 100, 380, 260, 440),
+        _box('worth C$12.40', 100, 450, 360, 500),
     )
 
 
@@ -393,6 +394,7 @@ def _coin_task_frame() -> Snapshot:
         _box('Coins credits to redeem', 100, 330, 700, 380),
         _box('Daily coins', 100, 560, 500, 610),
         _box('1,240', 100, 400, 260, 460),
+        _box('worth C$12.40', 100, 470, 360, 520),
         _box('Take the coins quiz', 180, 1269, 700, 1305),
         _box('GO', 982, 1273, 1040, 1310),
         _box('Play & Earn', 180, 1440, 700, 1476),
@@ -3207,18 +3209,14 @@ def test_a_dry_run_fails_when_the_coin_page_shows_a_title_without_a_row(
     assert report.status is RunStatus.FAILED
     assert report.failure_code == FailureCode.NAVIGATION_FAILED.value
     assert report.detail is not None
-    assert report.detail.startswith('surface_incomplete')
+    assert report.detail.startswith('surface_inline_summary')
     assert 'stability wait satisfied' in report.detail
-    assert '(row wait timed_out)' in report.detail
     assert report.plan is not None
     assert report.plan['probe_failed'] is True
-    assert report.plan['surface'] == 'rows_present'
+    assert report.plan['surface'] == 'inline_summary'
     stable_waits = report.plan['stable_waits']
     assert isinstance(stable_waits, list)
     assert stable_waits[-1]['status'] == 'satisfied'
-    content_waits = report.plan['content_waits']
-    assert isinstance(content_waits, list)
-    assert content_waits[-1]['status'] == 'timed_out'
     assert report.plan['steps'] == []
     assert report.plan['taps_issued'] == 0
     assert context.controller.tap_count == 0

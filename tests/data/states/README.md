@@ -1,6 +1,6 @@
 # Screen-state fixtures
 
-Eighteen recorded frames from the reference tablet, used by the screen-state classifier tests
+Nineteen recorded frames from the reference tablet, used by the screen-state classifier tests
 (`tests/test_perception_state.py`) and the #84 discovery/sign-in tests. They are **full 1200×2000
 frames**, exactly the shape `AdbSnapshotter.capture()`
 returns: the status-bar clock and the Android taskbar glyphs are retained. The classifier
@@ -16,7 +16,8 @@ reviewed the same way.
 
 | file | what it is | redaction / review note |
 |---|---|---|
-| `coins.png` | full widget-route coin page | balance digits and every currency amount masked; `Daily coins` and `Coins credits to redeem` remain |
+| `coins.png` | full widget-route coin page, old `Coins credits to redeem` layout | balance digits and every currency amount masked; `Daily coins` and `Coins credits to redeem` remain |
+| `coins_page_20261204.png` | full coin page from run `20261204T100114Z` (`shots/failure.png`), the layout that aborted start-of-run normalisation (#215) | wallet balance digits and their derived `worth` amount masked with background-colour rectangles; `Coins`, `Daily coins`, the day chips and task rows remain; no nickname was present. Its `coins_page_20261204.json` is the same frame's 29-box OCR sidecar with the balance numeral replaced by the equal-width placeholder `888` and the derived `worth` amount replaced by the neutral equal-width `worth C$0.00`; polygons are verbatim |
 | `account.png` | full Account page | nickname and notification count masked; `My orders`, `History`, `Wishlist`, `Coupons` remain |
 | `launch_modal.png` | full cold-launch `Welcome gifts` modal over the home feed | search bar and notification badge/bell masked; system UI retained |
 | `skeleton.png` | full loading frame with the container's repeated low-contrast blocks | no account data; clock and taskbar retained for the regression test |

@@ -460,7 +460,10 @@ def test_the_stale_frame_is_a_coins_page_with_claimed_rows(recorded_coin: Snapsh
     roster = _roster(frame, catalogue)
 
     assert classify(frame).state.value == 'page'
+    # Every catalogued row is at-target or carries a claimed marker, so this is
+    # a claimed roster (closed day), not the measured entry-point summary.
     assert classify_surface(frame) is Surface.ROWS_PRESENT
     assert roster.claimed_entries
     assert roster.dispatchable_entries == ()
+    assert roster.inline_summary is False
     assert roster.incomplete is False

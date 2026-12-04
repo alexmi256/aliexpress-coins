@@ -19,13 +19,26 @@ from enum import StrEnum
 from typing import Protocol
 from uuid import uuid4
 
+from aliexpress_coins.perception.coin_page import (
+    BOOST_MARKER,
+    BOOST_MARKER_CURRENT,
+    BOOST_MARKERS,
+    COIN_PAGE_HEADER,
+    COIN_PAGE_LEGACY_MARKERS,
+    COIN_PAGE_MARKERS,
+    COIN_PAGE_SECTION,
+    PRODUCT_DETAIL_ITEM,
+    PRODUCT_DETAIL_MARKERS,
+    has_coin_page_structure,
+    is_product_detail,
+)
 from aliexpress_coins.perception.layout import (
     DEFAULT_ACTION_LABELS,
     Row,
     action_label_variants,
     find_action_in_row,
+    find_progress_badge,
     group_rows,
-    parse_progress_badge,
 )
 from aliexpress_coins.perception.matching import (
     DEFAULT_MIN_OCR_SCORE,
@@ -36,24 +49,6 @@ from aliexpress_coins.perception.matching import (
 )
 from aliexpress_coins.perception.snapshot import Snapshot, TextBox
 from aliexpress_coins.perception.state import TASK_TITLES, has_invite_event_markers, has_search_landing_markers
-
-BOOST_MARKER = 'Coins boost'
-"""The original header shared by the populated boost page and its empty state.
-
-The app renamed the sheet to :data:`BOOST_MARKER_CURRENT` in the 2026-11-29
-server-side UI change (issue #183). The old header is kept because the change
-may be staged per account, so both layouts must keep working.
-"""
-
-BOOST_MARKER_CURRENT = 'Earn more coins'
-"""The sheet header observed on 2026-11-29 (issue #183)."""
-
-BOOST_MARKERS: tuple[str, ...] = (BOOST_MARKER, BOOST_MARKER_CURRENT)
-"""Every measured header that identifies the boost sheet.
-
-Only text is matched. The pale-yellow ``GO`` and red progress badge introduced
-with the new layout are styles, not surface markers (docs/07 §3).
-"""
 
 EMPTY_BOOST_MARKER = "There's nothing here yet"
 """The sentence the app renders when the boost list failed to populate."""
@@ -116,24 +111,16 @@ def _read_field_band(snapshot: Snapshot) -> str:
 SEARCH_RESULTS_MARKERS = ('sold',)
 """The product-card copy shared by the measured results surface (#142)."""
 
-PRODUCT_DETAIL_ITEM = re.compile(r'\bitem\s+\d+\s*/\s*\d+(?!\d)', re.IGNORECASE)
-"""The product page's own item counter; the stable detail-page marker."""
-
-PRODUCT_DETAIL_MARKERS = ('Add to cart', 'Buy now')
-"""The purchase captions every measured surprise product page carries.
-
-They are named, never tapped (docs/07 §3). A detail page that is scrolled far
-enough to hide them still carries ``Item N/n``.
-"""
-
 SYSTEM_UI_TOP_FRACTION = 0.03
 SYSTEM_UI_BOTTOM_FRACTION = 0.10
 """Frame-relative bands occupied by Android's status bar and taskbar."""
 
 _CLOCK = re.compile(r'^\d{1,2}:\d{2}$')
 _DAY = re.compile(r'^\d{1,2}$')
-_REWARD_LABEL = re.compile(r'^\s*[+\uff0b]\s*\d')
 _REWARD_WORDS = frozenset({'coin', 'coins'})
+_CLAIMED_ROW_WORDS = frozenset(
+    {'check', 'checked', 'claimed', 'collected', 'completed', 'done', 'finished'},
+)
 _NON_TITLE_LABELS = frozenset(normalize(marker) for marker in BOOST_MARKERS)
 """Labels that identify the surface but can never name a task row."""
 _WEEKDAYS = frozenset(
@@ -171,8 +158,10 @@ The reference tablet's Canada/en launcher rendered the weekday as ``日`` in
 issue #116, so the recogniser cannot assume an English locale.
 """
 
-COIN_PAGE_MARKERS = ('Daily coins', 'Coins credits to redeem')
-"""The two labels that identify the coin page rather than the Account card."""
+# ``COIN_PAGE_MARKERS`` is the stable structural pair (``Coins`` + ``Daily
+# coins``), not a rotating promo row. The full identity also needs a wallet
+# balance line or the staged old ``Coins credits to redeem`` row; see
+# :func:`is_coin_page` and :mod:`aliexpress_coins.perception.coin_page`.
 
 STREAK_MARKER = 'Daily coins'
 """The streak card's heading, which is also a roster task surface."""
@@ -354,7 +343,7 @@ def classify_surface(snapshot: Snapshot) -> Surface:
             return Surface.BOOST_PAGE
         return Surface.UNKNOWN
 
-    if _is_coin_page(snapshot):
+    if is_coin_page(snapshot):
         if is_inline_summary(snapshot):
             return Surface.INLINE_SUMMARY
         return Surface.ROWS_PRESENT if rows else Surface.ROWS_ABSENT
@@ -385,7 +374,7 @@ def is_event_page(snapshot: Snapshot) -> bool:
     """
     if (
         is_boost_page(snapshot)
-        or _is_coin_page(snapshot)
+        or is_coin_page(snapshot)
         or is_product_detail(snapshot)
         or is_coin_store(snapshot)
         or is_surprise_grid(snapshot)
@@ -416,7 +405,7 @@ def is_non_app_surface(snapshot: Snapshot) -> bool:
         or is_product_detail(snapshot)
         or is_coin_store(snapshot)
         or is_boost_page(snapshot)
-        or _is_coin_page(snapshot)
+        or is_coin_page(snapshot)
         or is_surprise_grid(snapshot)
         or is_search_landing(snapshot)
         or is_event_page(snapshot)
@@ -467,32 +456,68 @@ def is_boost_page(snapshot: Snapshot) -> bool:
 
 
 def is_inline_summary(snapshot: Snapshot) -> bool:
-    """Whether the coin page is the new four-row ``Daily coins`` summary.
+    """Whether the coin page is an entry-point summary rather than a roster.
 
-    The measured 2026-11-29 summary carries the ``N days streak`` caption and
-    prints its four task lines as copy plus ``+1`` reward pills, without a
-    ``GO`` control per row (issue #183). It is an entry point: the sheet behind
-    ``Earn more >`` is where the task controls live.
+    The 2026-11-29 summary carried an ``N days streak`` caption; the
+    2026-12-04 layout dropped that caption and prints ``Day 11`` / ``Today``
+    chips instead. Both print their task lines as copy with reward pills and no
+    per-row action, so the caption is not the discriminator (issue #183, #215).
 
-    The test is structural rather than a fixed label list because the old coin
-    page *also* shows day chips and a ``days streak`` caption. What makes the
-    summary non-dispatchable is that no catalogued task title has an action in
-    its own row. An old inline page with a ``GO`` stays a legitimate roster, and
-    an old page whose rows are all claimed is still an incomplete read rather
-    than a confident "nothing available".
+    The test is structural: an entry point is a coin page with a catalogued task
+    title whose progress is unfinished and which carries no own action,
+    regardless of which caption it prints. A page with a real ``GO`` row is a
+    legitimate roster, and a page whose catalogued rows are all at-target or
+    claimed is a claimed roster (a closed day), not an entry point.
     """
-    if not _is_coin_page(snapshot) or not contains_text(snapshot, INLINE_SUMMARY_MARKER):
+    if not is_coin_page(snapshot):
         return False
-    return not _has_action_bearing_row(snapshot)
+    return _has_unfinished_entry_point_row(snapshot)
 
 
-def _has_action_bearing_row(snapshot: Snapshot) -> bool:
-    """Whether one row carries both a readable task title and its own action."""
-    for row in group_rows(snapshot.boxes, snapshot.geometry):
+def _has_unfinished_entry_point_row(snapshot: Snapshot) -> bool:
+    """Whether an actionless, unfinished catalogued row makes this an entry point.
+
+    The scan is two-pass so row order cannot hide work: any action-bearing titled
+    row makes the frame a dispatchable roster, wherever it sits. Only when no row
+    has an action does an unfinished catalogued row make the page an entry point.
+    A row whose badge is at target or which carries a claimed marker is settled.
+    """
+    rows = group_rows(snapshot.boxes, snapshot.geometry)
+    for row in rows:
         action = find_action_in_row(row)
         if action is not None and _row_has_readable_title(row, action):
+            return False
+    return any(_row_has_catalogued_title(row) and not _row_is_settled(row) for row in rows)
+
+
+def _row_has_catalogued_title(row: Row) -> bool:
+    """Whether ``row`` carries a catalogued title, tolerating split OCR.
+
+    A wrapped title has no single box carrying the full label, so the row's text
+    is also joined and matched the way the roster joins a split card. Individual
+    boxes still use the matching layer's fuzzy threshold for OCR variants.
+    """
+    labels = [
+        (box.text, normalize(box.text)) for box in row.boxes if box.score >= DEFAULT_MIN_OCR_SCORE and box.text.strip()
+    ]
+    joined = normalize(' '.join(text for text, _ in labels))
+    for title in TASK_TITLES:
+        needle = normalize(title)
+        if any(
+            label == needle or needle in label or similarity(title, label) >= DEFAULT_MIN_SCORE for _, label in labels
+        ):
+            return True
+        if needle in joined or similarity(title, joined) >= DEFAULT_MIN_SCORE:
             return True
     return False
+
+
+def _row_is_settled(row: Row) -> bool:
+    """Whether the row's own badge is at target or it carries a claimed marker."""
+    badge = find_progress_badge(row)
+    if badge is not None and badge.complete and badge.box.score >= DEFAULT_MIN_OCR_SCORE:
+        return True
+    return any(box.score >= DEFAULT_MIN_OCR_SCORE and normalize(box.text) in _CLAIMED_ROW_WORDS for box in row.boxes)
 
 
 def is_task_surface(snapshot: Snapshot) -> bool:
@@ -504,28 +529,12 @@ def is_task_surface(snapshot: Snapshot) -> bool:
     """
     if is_boost_page(snapshot):
         return True
-    return _is_coin_page(snapshot) and not is_inline_summary(snapshot)
+    return is_coin_page(snapshot) and not is_inline_summary(snapshot)
 
 
 def is_coin_store(snapshot: Snapshot) -> bool:
     """Whether the frame is the sponsored product list opened from the coin page."""
     return contains_text(snapshot, COIN_STORE_MARKER)
-
-
-def is_product_detail(snapshot: Snapshot) -> bool:
-    """Whether the frame is the product page a surprise tile opens.
-
-    The measured page carries ``Add to cart`` and ``Buy now`` together; a
-    scrolled detail page can hide both, so its ``Item N/n`` counter is accepted
-    on its own. Naming the surface keeps a legitimate tile tap out of the
-    unexpected-screen streak (#100).
-    """
-    if any(
-        box.score >= DEFAULT_MIN_OCR_SCORE and PRODUCT_DETAIL_ITEM.search(unicodedata.normalize('NFKC', box.text))
-        for box in snapshot.boxes
-    ):
-        return True
-    return all(contains_text(snapshot, marker) for marker in PRODUCT_DETAIL_MARKERS)
 
 
 def is_surprise_grid(snapshot: Snapshot) -> bool:
@@ -569,7 +578,7 @@ def is_search_results(snapshot: Snapshot, *, query: str | None = None) -> bool:
     if (
         is_search_landing(snapshot)
         or is_boost_page(snapshot)
-        or _is_coin_page(snapshot)
+        or is_coin_page(snapshot)
         or is_coin_store(snapshot)
         or is_product_detail(snapshot)
     ):
@@ -654,12 +663,8 @@ def _row_has_readable_title(row: Row, action: TextBox) -> bool:
         text = box.text.strip()
         if not text or not any(character.isalpha() for character in text):
             continue
-        if parse_progress_badge(text) is not None:
-            continue
         label = normalize(text)
         if label in _NON_TITLE_LABELS or label in _REWARD_WORDS:
-            continue
-        if _REWARD_LABEL.match(text):
             continue
         if any(
             similarity(action_label, text) >= DEFAULT_MIN_SCORE
@@ -686,20 +691,36 @@ def is_logged_out(snapshot: Snapshot) -> bool:
     are both trusted signed-in surfaces, and only their absence plus a prompt is
     evidence. A frame with neither is ``UNKNOWN``, never an accusation.
     """
-    if _is_coin_page(snapshot) or is_boost_page(snapshot):
+    if is_coin_page(snapshot) or is_boost_page(snapshot):
         return False
     return any(contains_text(snapshot, marker) for marker in SIGN_IN_MARKERS)
 
 
-def _is_coin_page(snapshot: Snapshot) -> bool:
-    return all(contains_text(snapshot, marker) for marker in COIN_PAGE_MARKERS)
+def is_coin_page(snapshot: Snapshot) -> bool:
+    """Whether the frame is the coin page rather than a sheet or another page.
+
+    The identity is structural: the ``Coins`` header, the ``Daily coins``
+    section, and a wallet balance line (or the staged old redeemable-credits
+    row). A boost sheet drawn over the page, a redeem interstitial and a product
+    detail page keep their own vetoes, so a widened identity cannot dispatch
+    from any of them.
+    """
+    return (
+        has_coin_page_structure(snapshot)
+        and not is_boost_page(snapshot)
+        and not is_product_detail(snapshot)
+        and not contains_text(snapshot, REDEEM_MARKER)
+    )
 
 
 __all__ = [
     'BOOST_MARKER',
     'BOOST_MARKERS',
     'BOOST_MARKER_CURRENT',
+    'COIN_PAGE_HEADER',
+    'COIN_PAGE_LEGACY_MARKERS',
     'COIN_PAGE_MARKERS',
+    'COIN_PAGE_SECTION',
     'COIN_STORE_MARKER',
     'EMPTY_BOOST_MARKER',
     'INLINE_SUMMARY_MARKER',
@@ -726,6 +747,7 @@ __all__ = [
     'contains_text',
     'has_task_rows',
     'is_boost_page',
+    'is_coin_page',
     'is_coin_store',
     'is_empty_boost',
     'is_event_page',

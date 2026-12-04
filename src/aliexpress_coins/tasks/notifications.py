@@ -62,12 +62,12 @@ from aliexpress_coins.tasks.discovery import BoostList, RosterEntry, open_boost_
 from aliexpress_coins.tasks.dispatch import authorization_of
 from aliexpress_coins.tasks.errors import TaskError
 from aliexpress_coins.tasks.surface import (
-    COIN_PAGE_MARKERS,
     RouteFirer,
     SurfaceRoute,
     contains_text,
     has_task_rows,
     is_boost_page,
+    is_coin_page,
     is_empty_boost,
     is_task_surface,
 )
@@ -390,7 +390,7 @@ def classify_notification_screen(
         return NotificationScreen.OS_SETTINGS
     if is_boost_page(snapshot):
         return NotificationScreen.BOOST_LIST
-    if all(contains_text(snapshot, marker) for marker in COIN_PAGE_MARKERS):
+    if is_coin_page(snapshot):
         return NotificationScreen.COIN_PAGE
     if state.state is ScreenState.PAGE:
         return NotificationScreen.ENTRY_ROW
@@ -1500,7 +1500,7 @@ def _is_trusted_page(snapshot: Snapshot, screen: NotificationScreen, corpus: Pop
 
 
 def _on_coin_page(snapshot: Snapshot) -> bool:
-    return all(contains_text(snapshot, marker) for marker in COIN_PAGE_MARKERS)
+    return is_coin_page(snapshot)
 
 
 def _probe(

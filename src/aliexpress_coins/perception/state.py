@@ -32,6 +32,7 @@ import numpy as np
 from numpy.typing import NDArray
 from PIL import Image
 
+from aliexpress_coins.perception.coin_page import COIN_PAGE_SECTION, has_coin_page_structure
 from aliexpress_coins.perception.errors import StateTimeout
 from aliexpress_coins.perception.matching import (
     DEFAULT_MIN_OCR_SCORE,
@@ -678,8 +679,8 @@ def _search_landing_marker(snapshot: Snapshot) -> _Match | None:
 
 
 def _page_marker(snapshot: Snapshot) -> Evidence | None:
-    coin = _require(snapshot, 'Daily coins', 'Coins credits to redeem')
-    if coin is not None:
+    coin = _match(snapshot, COIN_PAGE_SECTION)
+    if coin is not None and has_coin_page_structure(snapshot):
         return _marker_evidence('coin page', coin)
 
     boost = _first_match(snapshot, BOOST_HEADERS)

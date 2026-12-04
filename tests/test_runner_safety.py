@@ -65,6 +65,7 @@ def _coins(balance: str) -> Snapshot:
         _box('Coins credits to redeem', 100, 330, 700, 380),
         _box('Daily coins', 100, 560, 500, 610),
         _box(balance, 100, 400, 260, 460),
+        _box('worth C$0.40', 100, 470, 360, 520),
     )
 
 

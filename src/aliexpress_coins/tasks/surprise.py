@@ -76,12 +76,12 @@ from aliexpress_coins.tasks.dispatch import authorization_of
 from aliexpress_coins.tasks.errors import TaskError
 from aliexpress_coins.tasks.shortcut import DEFAULT_ROW_SETTLE_TIMEOUT, ROW_SCROLL_FRACTION, ROW_SWIPE_DURATION_MS
 from aliexpress_coins.tasks.surface import (
-    COIN_PAGE_MARKERS,
     REDEEM_MARKER,
     RouteFirer,
     SurfaceRoute,
     contains_text,
     is_boost_page,
+    is_coin_page,
     is_coin_store,
     is_product_detail,
     is_task_surface,
@@ -2861,7 +2861,7 @@ def _is_task_surface(snapshot: Snapshot) -> bool:
 
 
 def _is_coin_page(snapshot: Snapshot) -> bool:
-    return all(contains_text(snapshot, marker) for marker in COIN_PAGE_MARKERS)
+    return is_coin_page(snapshot)
 
 
 def _is_loading(snapshot: Snapshot) -> bool:

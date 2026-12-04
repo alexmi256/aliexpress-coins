@@ -97,7 +97,11 @@ def _snapshot(*boxes: TextBox, shade: str = 'white') -> Snapshot:
 
 
 def _boost(balance: str = '87', *, shade: str = 'white', with_row: bool = True) -> Snapshot:
-    boxes = [_box('Coins boost', 100, 450, 500, 540), _box(balance, 100, 290, 300, 395)]
+    boxes = [
+        _box('Coins boost', 100, 450, 500, 540),
+        _box(balance, 100, 290, 300, 395),
+        _box('worth C$0.87', 100, 400, 360, 445),
+    ]
     if with_row:
         boxes.extend(
             [
@@ -117,6 +121,7 @@ def _coin_page(balance: str = '87', *, shade: str = 'white') -> Snapshot:
         _box('Coins credits to redeem', 100, 330, 700, 380),
         _box('Daily coins', 100, 560, 500, 610),
         _box(balance, 100, 400, 260, 460),
+        _box('worth C$0.87', 100, 470, 360, 520),
         shade=shade,
     )
 
@@ -127,6 +132,7 @@ def _coin_page_with_row(balance: str = '87', *, shade: str = 'white') -> Snapsho
         _box('Coins credits to redeem', 100, 330, 700, 380),
         _box('Daily coins', 100, 560, 500, 610),
         _box(balance, 100, 400, 260, 460),
+        _box('worth C$0.87', 100, 470, 360, 520),
         _box('Visit the page via coins', 246, 1723, 701, 1776),
         _box('shortcut', 249, 1781, 421, 1823),
         _box('Unlock a daily surprise', 247, 1834, 661, 1883),
@@ -141,6 +147,7 @@ def _boost_without_shortcut(balance: str = '87', *, shade: str = 'white') -> Sna
     return _snapshot(
         _box('Coins boost', 100, 450, 500, 540),
         _box(balance, 100, 290, 300, 395),
+        _box('worth C$0.87', 100, 400, 360, 445),
         _box('Place an order on this page', 246, 1723, 701, 1776),
         _box('GO', 965, 1824, 1049, 1878),
         shade=shade,

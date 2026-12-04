@@ -102,7 +102,6 @@ from aliexpress_coins.tasks.discovery import (
 from aliexpress_coins.tasks.dispatch import authorization_of
 from aliexpress_coins.tasks.errors import TaskError
 from aliexpress_coins.tasks.surface import (
-    COIN_PAGE_MARKERS,
     REDEEM_MARKER,
     RouteFirer,
     Surface,
@@ -111,6 +110,7 @@ from aliexpress_coins.tasks.surface import (
     contains_text,
     has_task_rows,
     is_boost_page,
+    is_coin_page,
     is_empty_boost,
     is_non_app_surface,
     is_task_surface,
@@ -2433,7 +2433,7 @@ def _is_loading(snapshot: Snapshot) -> bool:
 
 
 def _is_coin_page(snapshot: Snapshot) -> bool:
-    return all(contains_text(snapshot, marker) for marker in COIN_PAGE_MARKERS)
+    return is_coin_page(snapshot)
 
 
 def _on_coins_page(snapshot: Snapshot) -> bool:

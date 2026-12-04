@@ -50,12 +50,10 @@ from aliexpress_coins.runner.failures import Failure, FailureCode, failure
 from aliexpress_coins.tasks.catalogue import TaskCatalogue
 from aliexpress_coins.tasks.signin import read_coin_balance
 from aliexpress_coins.tasks.surface import (
-    COIN_PAGE_MARKERS,
-    REDEEM_MARKER,
     Surface,
     classify_surface,
-    contains_text,
     is_boost_page,
+    is_coin_page,
     is_logged_out,
     is_product_detail,
     is_surprise_grid,
@@ -807,8 +805,4 @@ def _is_product_detail(snapshot: Snapshot) -> bool:
 
 
 def _is_coin_page(snapshot: Snapshot) -> bool:
-    return (
-        all(contains_text(snapshot, marker) for marker in COIN_PAGE_MARKERS)
-        and not is_boost_page(snapshot)
-        and not contains_text(snapshot, REDEEM_MARKER)
-    )
+    return is_coin_page(snapshot)

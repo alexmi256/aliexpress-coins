@@ -1,16 +1,22 @@
 # 05 — What the app actually does
 
 Observed behaviour of AliExpress `8.180.1` on the reference tablet (`T3_US`, Android 15, Canada /
-`en`). Measured 2026-11-19 through 2026-11-29; reviewed flow fixtures live under `tests/data/flows/`.
+`en`). Measured 2026-11-19 through 2026-12-04; reviewed flow fixtures live under `tests/data/flows/`.
 
 Legend: ✅ observed · ⬜ inferred from an observation · ❓ unknown.
 
-## 1. Two balances exist ✅
+## 1. One wallet balance; the redeemable-credit row is gone ✅
 
 | balance | UI labels | notes |
 |---|---|---|
-| coins | `Coins`, `worth C$0.0x`, `+6` | ~100 coins ≈ C$1; check-in paid +2 coins |
-| coin credits | `Coins credits to redeem`, `C$0.00` | separate redeemable balance; quiz paid +6 coins and +US$0.01 credit |
+| coins | `Coins`, `<n>`, `worth C$0.0x`, `+6` | ~100 coins ≈ C$1; check-in paid +2 coins. The wallet card now also carries `Use coins, save more` and `100 coins ≈ C$1.46` instead of the redeem row. |
+| coin credits (legacy layout only) | `Coins credits to redeem`, `C$0.00` | Separate redeemable balance on frames captured before 2026-12-04; quiz paid +6 coins and +US$0.01 credit. The 2026-12-04 capture has no such row. |
+
+The coin page's identity is structural, not promotional: the `Coins` header, the `Daily coins`
+section heading and a wallet balance line (`<n>` with `worth C$…` below it) classify the page. The
+older `Coins credits to redeem` row is still accepted as the second variant because the app's
+layout rollout is staged per account (#215). A loading skeleton that paints `Coins`, a product
+page that mentions coins, a boost sheet over the page and the Account card are not the coin page.
 
 ## 2. Entry points & page variants ✅
 
@@ -21,12 +27,15 @@ Legend: ✅ observed · ⬜ inferred from an observation · ❓ unknown.
 | **Account card** ⚠️ | Account tab → promo card | varies | Rotates between coins and coupon cards; not implemented. |
 | bare `/p/coin-index/` ❌ | `am start -d https://www.aliexpress.com/p/coin-index/…` | blank WebView | Missing `aliexpress://goto?url=` wrapper. |
 
-`AdcActivity` renders either the **plain/shortcut** layout (header, redeem card, `Daily coins`
+`AdcActivity` renders either the **plain/shortcut** layout (header, wallet card, `Daily coins`
 streak, mini-game tiles, feed — inline task rows may be absent), the **widget** layout (adds
-`Collect` and inline rows; selected by the synthesised widget visit, #205), or, since 2026-11-29, the **inline summary** layout: a four-row
-`Daily coins` summary whose rows are an entry point, not a dispatchable list (§4f). Because inline
-rows are conditional and the summary is entry-only, the runner opens the fuller `Earn more coins`
-sheet (older layout: `Coins boost`) and treats inline rows as a partial subset.
+`Collect` and inline rows; selected by the synthesised widget visit, #205), or the **inline
+summary** layout: a `Daily coins` summary whose task lines are an entry point, not a dispatchable
+list (§4f). Since 2026-12-04 that summary can print `Day 11` / `Today` / `Day 13` chips and no
+`days streak` caption; the discriminator is an unfinished catalogued row with no per-row action,
+not the caption (#215). Because inline rows are conditional and the summary is entry-only, the
+runner opens the fuller `Earn more coins` sheet (older layout: `Coins boost`) and treats inline
+rows as a partial subset.
 
 ## 4. The task surface ✅
 
@@ -258,24 +267,27 @@ returned to the summary. The two live frames committed here are
 | a task title split from its button by the taller row is rejoined | ✅ observed / ✅ enforced | the live sheet's title-to-`GO` gap is ≈115 px against a 112.5 px frame-derived band; the roster rejoins a known task title immediately above an action row with no title of its own, so `Take the coins quiz` is not read as `Each correct answer grants you` (#183) |
 | the inline page is a four-row `Daily coins` summary | ✅ observed | the 2026-11-29 inline screenshot: four task lines with gold `+1` pills, `Tomorrow` / `Day 9` chips and `7 days streak` |
 | the inline summary rows are **not** a dispatch source | ✅ observed consequence | run `20261129T192349Z` dispatched `surprise_items` and `sponsored_items` from the fallback and both failed with `task_surface_unavailable`; those rows are entry points to the sheet |
-| the old inline page (rows with `GO`) remains a dispatchable fallback | ✅ observed | the measured pages through 2026-11-26; the new classifier only excludes a `days streak` page with no action-bearing task row |
+| the old inline page (rows with `GO`) remains a dispatchable fallback | ✅ observed | the measured pages through 2026-11-26; the classifier only excludes an unfinished catalogued row with no own action |
 | the full sheet row set | ✅ observed | live runs `20261129T202058Z` (11 rows), `20261129T202715Z` and `20261129T205320Z` (13 rows across three samples) read `Take the coins quiz`, `Explore sponsored items`, `Browse surprise items`, `Place an order on this page`, `Water to win a US $0.10 prize`, `View Super discounts`, `Check in to win Shopping credits`, `Browse recently viewed items`, `Visit the page via coins`, `Share coins with friends`, `Add & start using our widget` plus partial rotated labels; the four-row screenshot is only the first screenful |
 | `sponsored_items` and `surprise_items` were claimable and claimed in live runs | ✅ observed | `20261129T202715Z` completed `sponsored_items` six times (`1/6 → 6/6`, then `row_gone`), and `20261129T205320Z` completed `surprise_items` (`counter_complete`) after the title/button rejoin; both taps used the pale-yellow control read as `GD`/`OD` |
 
 The classifier accepts either sheet header. The inline summary is identified structurally: it is a
-coin page with the `days streak` caption and **no catalogued task row carrying its own action**. That
-test deliberately does not rely on the streak caption alone, because the old coin page already had
-day chips and a `Days streak` caption (`tests/data/states/coins_search_row.png`). A page with a real
-`GO` row stays a legitimate roster; the summary is reported as `inline_summary`, its rows are kept
-for the report, and `dispatchable_entries` is empty so no executor can be handed one. The dry run
-reports `surface_inline_summary`, and the night stays incomplete instead of claiming an empty day.
+coin page with at least one **unfinished catalogued task row carrying no own action**. The `days
+streak` caption is optional: the 2026-11-29 layout printed it, while the
+2026-12-04 layout prints `Day 11` / `Today` / `Day 13` chips instead. The test deliberately does not
+rely on the caption, because the old coin page also had day chips and a `Days streak` caption
+(`tests/data/states/coins_search_row.png`). A page with a real `GO` row stays a legitimate roster;
+the summary is reported as `inline_summary`, its rows are kept for the report, and
+`dispatchable_entries` is empty so no executor can be handed one. The dry run reports
+`surface_inline_summary`, and the night stays incomplete instead of claiming an empty day.
 
-**Accepted limitation:** an old-layout inline page that is *already fully claimed* also has no `GO`
-and may carry the `Days streak` caption, so it matches the structural summary test. It is never
-redispatched, but it is reported incomplete rather than as a finished day. No guaranteed work is
-lost because it offers no action; the reconstruction
+**Claimed rows:** a page whose catalogued rows are all at-target (`2/2`, `6/6`) or carry a drawn
+claimed marker is a claimed roster, not an entry point, even when it has no `GO`. That keeps a
+closed day closed. The reconstruction
 [`old_inline_all_claimed_issue_183.png`](../tests/data/flows/old_inline_all_claimed_issue_183.png)
-pins that behaviour. A stronger summary-only marker was not observed in the retained frames.
+still carries unfinished `0/2` / `0/3` badges without controls, so it remains an entry point and is
+reported incomplete rather than as a finished day. No guaranteed work is lost because it offers no
+action. A stronger summary-only marker was not observed in the retained frames.
 
 The row→task map carries the surface's own label (`RosterEntry.title` / `surface_label`), so an
 executor never searches for a catalogue title the screen does not print. The surprise re-entry path
