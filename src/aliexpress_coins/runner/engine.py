@@ -1244,6 +1244,7 @@ def run_once(
                 _guard_signed_in(context, _capture(context.capture))
             report.roster = roster.as_dict()
             _record_roster_diagnostics(roster, log)
+            _record_unrecognised_tasks(report, artifacts, roster, log)
             report.surface = roster.surface_variant.value if roster.surface_variant is not None else None
             gate.surface = report.surface
             report.write()
@@ -1317,6 +1318,7 @@ def run_once(
                 if observation is None or observation.roster is None or observation.failed or observation.cap_reached:
                     coverage.record_failure()
                     return False
+                _record_unrecognised_tasks(report, artifacts, observation.roster, log)
                 reconcile_pass(observation.roster, sample=observation.sequence)
                 union_roster = merge_rosters(union_roster, observation.roster)
                 coverage.record(observation.roster, union_roster)
@@ -1910,6 +1912,7 @@ def run_once(
             if final_roster is not None:
                 report.roster = final_roster.as_dict()
                 _record_roster_diagnostics(final_roster, log)
+                _record_unrecognised_tasks(report, artifacts, final_roster, log)
                 report.surface = (
                     final_roster.surface_variant.value if final_roster.surface_variant is not None else report.surface
                 )
@@ -2344,6 +2347,9 @@ def _plan_dry_run(
     _record_roster_diagnostics(roster, log)
     report.surface = surface.value
     gate.surface = surface.value
+    _record_unrecognised_tasks(
+        report, ArtifactStore(report.runs_dir, report.run_id), roster, log, surface=surface.value
+    )
     if _on_coin_page(frame):
         balance = read_coin_balance(frame)
         report.balance_before = balance
@@ -5669,6 +5675,55 @@ def _record_frame(
         report.record_artifact_error(detail)
         log.warning('%s', _event('artifact_write_failed', detail=detail))
         return frame
+
+
+def _record_unrecognised_tasks(
+    report: RunReport,
+    artifacts: ArtifactStore,
+    roster: Roster,
+    log: logging.Logger,
+    *,
+    surface: str | None = None,
+) -> None:
+    """Save one card crop and one ``unrecognised_task`` event per unknown family.
+
+    The crop is cut from the frame that carried the card, not a later frame: the
+    sheet rotates, so a fresh capture could be a different row. A failed crop is
+    reported through ``artifact_errors`` but does not change the row's deny
+    decision or end the walk.
+    """
+    surface_name = surface or (roster.surface_variant.value if roster.surface_variant is not None else None)
+    for entry in roster.unrecognised_entries:
+        task = entry.unrecognised_task()
+        if task is None or report.unrecognised_recorded(task.identity):
+            continue
+        crop_name: str | None = None
+        frame = entry.frame
+        if frame is not None and entry.card_box is not None:
+            index = len(report.unrecognised_tasks) + 1
+            crop_name = f'unrecognised-{index:02d}-{_crop_slug(entry.title)}'
+            try:
+                paths = artifacts.write(frame.crop(entry.card_box), crop_name)
+                report.record_shot(crop_name, paths.image)
+                crop_name = str(paths.image.relative_to(report.run_dir))
+            except Exception as exc:
+                detail = f'{crop_name}: {type(exc).__name__}: {exc}'
+                report.record_artifact_error(detail)
+                log.warning('%s', _event('artifact_write_failed', detail=detail))
+                crop_name = None
+        recorded = replace(task, surface=surface_name, crop=crop_name)
+        if not report.record_unrecognised_task(recorded.as_dict(), identity=recorded.identity):
+            continue
+        event = recorded.as_dict()
+        event.pop('event', None)
+        log.warning('%s', _event('unrecognised_task', **event))
+
+
+def _crop_slug(label: str) -> str:
+    """A filename-safe, bounded stem for one unknown card crop."""
+    slug = ''.join(character if character.isalnum() else '-' for character in normalize(label))
+    slug = '-'.join(part for part in slug.split('-') if part)
+    return slug[:48] or 'card'
 
 
 def _record_failure_frame(

@@ -63,7 +63,7 @@ from aliexpress_coins.perception.scroll import (
     STABLE_FRAME_MAX_DIFFERENCE,
     frame_difference,
 )
-from aliexpress_coins.perception.snapshot import Snapshot, TextBox
+from aliexpress_coins.perception.snapshot import Rect, Snapshot, TextBox
 from aliexpress_coins.perception.state import (
     MINI_APP_TITLES,
     TASK_TITLES,
@@ -77,6 +77,8 @@ from aliexpress_coins.perception.templates import TemplateStore
 from aliexpress_coins.perception.waits import STABLE_MAX_DIFFERENCE, frame_signature, signature_difference
 from aliexpress_coins.tasks.catalogue import (
     DEFAULT_DENY_REASON,
+    TIMED_VISIT_KEY,
+    TIMED_VISIT_MARGIN_SECONDS,
     AllowedTaskSpec,
     DecisionKind,
     DispatchAuthorization,
@@ -84,6 +86,7 @@ from aliexpress_coins.tasks.catalogue import (
     TaskCategory,
     TaskDecision,
     TaskPolicyContext,
+    infer_timed_visit,
 )
 from aliexpress_coins.tasks.errors import RosterLogError
 from aliexpress_coins.tasks.families import FamilyEvidence
@@ -113,6 +116,8 @@ __all__ = [
     'DEFAULT_OBSERVATION_CAP',
     'EARN_MORE_LABEL',
     'EMPTY_BOOST_MARKER',
+    'INFERRED_TIMED_KEY',
+    'INFERRED_TIMED_MARGIN_SECONDS',
     'MAX_ROSTER_SCROLLS',
     'ROSTER_LOG_NAME',
     'ROSTER_OBSERVATION_SCHEMA',
@@ -131,10 +136,13 @@ __all__ = [
     'RosterRow',
     'RosterSplitFailure',
     'RosterStatus',
+    'UnrecognisedTask',
     'collect_roster',
     'diff_rosters',
     'discover_roster',
     'enumerate_roster',
+    'infer_timed_decision',
+    'infer_timed_task',
     'is_boost_page',
     'is_empty_boost',
     'is_inline_summary',
@@ -214,6 +222,24 @@ A shorter restore could leave a long list mid-way after ``revealing_scrolls +
 _MAX_TASKS_ENV = 'AECOINS_MAX_TASKS_PER_RUN'
 _MAX_OBSERVATIONS_ENV = 'AECOINS_MAX_ROSTER_OBSERVATIONS'
 
+INFERRED_TIMED_KEY = TIMED_VISIT_KEY
+"""The synthetic catalogue key for a duration row that no allow rule names.
+
+The key is deliberately one family, not a per-label hash: the second sighting
+is the same inferred visit until a measured `specs/tasks.yaml` entry replaces
+it. It never receives an allow pattern in the catalogue, so a duration on a
+spending, cart, redeem or share card cannot be laundered into this family.
+"""
+
+INFERRED_TIMED_MARGIN_SECONDS = TIMED_VISIT_MARGIN_SECONDS
+"""The conservative margin added to a stated dwell before the poll bound.
+
+The browse executor polls the right-edge chip and stops when its digits vanish;
+this margin bounds that poll rather than becoming a fixed sleep. It is large
+enough for the measured clear (about 15.6 s for a 15 s row) without turning an
+unrecognised card into a long blind wait.
+"""
+
 _REWARD = re.compile(r'^\s*[+\uff0b]\s*\d')
 _REWARD_WORDS = frozenset({'coin', 'coins'})
 _CHECKMARK_WORDS = frozenset({'check', 'checked'})
@@ -254,6 +280,57 @@ class RosterStatus(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
+class UnrecognisedTask:
+    """One card the catalogue did not name, with the evidence to file it.
+
+    The record is deliberately self-contained: fragments, subtitle, action
+    glyph, badge and card geometry are enough for the daily supervisor to
+    reconstruct the family without replaying the phone. ``crop`` is added by
+    the run that saves the card image; discovery itself never writes files.
+    """
+
+    title: str
+    label_fragments: tuple[str, ...] = ()
+    subtitle: str | None = None
+    action: str | None = None
+    badge: str | None = None
+    card_geometry: Rect | None = None
+    surface: str | None = None
+    crop: str | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, 'label_fragments', tuple(self.label_fragments))
+
+    @property
+    def label(self) -> str:
+        """Alias for the reconstructed (or still fragmented) label."""
+        return self.title
+
+    @property
+    def identity(self) -> str:
+        """Stable dedupe key for one run: normalised label plus fragments."""
+        fragments = ' | '.join(normalize(fragment) for fragment in self.label_fragments if normalize(fragment))
+        return f'{normalize(self.title)}::{fragments}'
+
+    def as_dict(self) -> dict[str, object]:
+        """Render the structured ``unrecognised_task`` event."""
+        geometry = None if self.card_geometry is None else list(self.card_geometry)
+        return {
+            'event': 'unrecognised_task',
+            'label': self.title,
+            'label_fragments': list(self.label_fragments),
+            'subtitle': self.subtitle,
+            'action': self.action,
+            'action_glyph': self.action,
+            'badge': self.badge,
+            'card_geometry': geometry,
+            'card_box': geometry,
+            'surface': self.surface,
+            'crop': self.crop,
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class RosterEntry:
     """One task row and the policy decision attached to it.
 
@@ -278,6 +355,16 @@ class RosterEntry:
     row: Row
     authorization: DispatchAuthorization | None = None
     policy_context: TaskPolicyContext | None = None
+    card_box: Rect | None = None
+    """The card's own geometry, used to save a crop instead of the full frame."""
+    label_fragments: tuple[str, ...] = ()
+    """The title/subtitle fragments the card parser assembled into this label."""
+    reconstructed: bool = False
+    """Whether geometry joined a fragmented OCR label into the reported title."""
+    inferred: bool = False
+    """Whether the timed-visit heuristic created this entry's allow decision."""
+    frame: Snapshot | None = field(default=None, compare=False, repr=False)
+    """The captured frame the card was read from; never part of the report."""
     claimed: bool = False
     claim_samples: int = field(default=0, compare=False, repr=False)
     """How many settled samples read this family as a no-action card.
@@ -286,10 +373,23 @@ class RosterEntry:
     sample in the union carries a live dispatch target, which always wins.
     """
 
+    def __post_init__(self) -> None:
+        object.__setattr__(self, 'label_fragments', tuple(self.label_fragments))
+
     @property
     def allowed(self) -> bool:
         """Whether the catalogue allows this row."""
         return self.decision.allowed
+
+    @property
+    def card_geometry(self) -> Rect | None:
+        """Alias for :attr:`card_box`, in ``(left, top, right, bottom)`` form."""
+        return self.card_box
+
+    @property
+    def snapshot(self) -> Snapshot | None:
+        """Alias for the frame this row was read from."""
+        return self.frame
 
     @property
     def surface_label(self) -> str:
@@ -342,6 +442,35 @@ class RosterEntry:
     def denied(self) -> bool:
         """Whether the catalogue refused this row."""
         return self.decision.denied
+
+    @property
+    def unrecognised(self) -> bool:
+        """Whether this row failed the default deny and was not inferred.
+
+        An explicit deny rule is *not* an unknown family: it was recognised and
+        refused. The heuristic also removes a duration row from this set because
+        it becomes a guessed-but-allowed timed visit.
+        """
+        return self.key is None and self.rule is None and not self.inferred
+
+    def unrecognised_task(self) -> UnrecognisedTask | None:
+        """The unknown-family event for this row, or ``None`` when it is known."""
+        if not self.unrecognised:
+            return None
+        return UnrecognisedTask(
+            title=self.title,
+            label_fragments=self.label_fragments or (self.title,),
+            subtitle=self.subtitle,
+            action=self.action.text if self.action is not None else None,
+            badge=self.progress_text,
+            card_geometry=self.card_box,
+        )
+
+    @property
+    def unrecognised_event(self) -> dict[str, object] | None:
+        """Render the unknown-family event without a surface or saved crop."""
+        task = self.unrecognised_task()
+        return None if task is None else task.as_dict()
 
     @property
     def kind(self) -> DecisionKind:
@@ -436,6 +565,10 @@ class RosterEntry:
                 'dispatchable': self.dispatchable,
                 'claimed': self.claimed,
                 'claim_samples': self.claim_samples,
+                'inferred': self.inferred,
+                'reconstructed': self.reconstructed,
+                'label_fragments': list(self.label_fragments),
+                'card_geometry': list(self.card_box) if self.card_box is not None else None,
                 'authorized': self.authorized,
                 'authorization': (
                     {
@@ -797,6 +930,75 @@ def _reconcile_card_structure(
     return len(kept_titles) + untitled, tuple(kept_titles), tuple(kept_keys)
 
 
+def infer_timed_decision(
+    title: str,
+    subtitle: str | None = None,
+    *,
+    card_text: str | None = None,
+    action: str | None = None,
+) -> TaskDecision | None:
+    """Turn a plain-text duration on an unknown card into a timed visit.
+
+    This is deliberately a *post-policy* heuristic. The caller must already
+    have received the catalogue's default deny (``rule is None``); an explicit
+    deny rule never reaches here. The card text is checked once more for
+    purchase/cart/order/redeem/share language so a duration cannot outrank the
+    deny list even when a future catalogue rule is missing.
+
+    The returned decision is a synthetic ``browse_wait`` family with the
+    measured-dwell margin. It is not a catalogue allow pattern and does not
+    change the YAML: the second sighting remains visible until a measured
+    contract is added to ``specs/tasks.yaml``.
+    """
+    if not title.strip():
+        return None
+    text = ' '.join(part.strip() for part in (title, subtitle, card_text) if part and part.strip())
+    timed = infer_timed_visit(title.strip(), text)
+    if timed is None:
+        return None
+    spec, matched, field = timed
+    return TaskDecision(
+        title=title,
+        subtitle=subtitle,
+        decision=DecisionKind.ALLOW,
+        rule=spec.key,
+        reason=None,
+        spec=spec,
+        matched_pattern=matched,
+        matched_field=field,
+        inferred=True,
+    )
+
+
+def infer_timed_task(entry: RosterEntry) -> TaskDecision | None:
+    """Apply :func:`infer_timed_decision` to an otherwise unrecognised entry."""
+    if not entry.unrecognised:
+        return None
+    title = entry.title
+    subtitle = entry.subtitle
+    context = entry.policy_context
+    if context is not None:
+        owned_title = ' '.join(context.title_elements)
+        if not owned_title or normalize(owned_title) != normalize(title):
+            return None
+        if subtitle is not None and normalize(' '.join(context.subtitle_elements)) != normalize(subtitle):
+            subtitle = None
+    card_text = ' '.join(
+        (
+            title,
+            subtitle or '',
+            ' '.join(entry.label_fragments),
+            entry.row.text,
+        ),
+    )
+    return infer_timed_decision(
+        title,
+        subtitle,
+        card_text=card_text,
+        action=entry.action.text if entry.action is not None else None,
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class Roster:
     """The ordered result of reading one task surface."""
@@ -987,6 +1189,25 @@ class Roster:
     def denied_entries(self) -> tuple[RosterEntry, ...]:
         """Every refused or unrecognised row, in reading order."""
         return tuple(entry for entry in self.entries if entry.denied)
+
+    @property
+    def unrecognised_entries(self) -> tuple[RosterEntry, ...]:
+        """Every row the catalogue did not name, in reading order.
+
+        A row refused by an explicit deny rule is not here: it is recognised
+        and refused, not an unknown family.
+        """
+        return tuple(entry for entry in self.entries if entry.unrecognised)
+
+    @property
+    def unrecognised_tasks(self) -> tuple[UnrecognisedTask, ...]:
+        """The unknown-family records ready for the run's event and crop."""
+        return tuple(task for entry in self.unrecognised_entries if (task := entry.unrecognised_task()) is not None)
+
+    @property
+    def unknown_families(self) -> tuple[str, ...]:
+        """The reconstructed labels of the unknown rows, in reading order."""
+        return tuple(entry.title for entry in self.unrecognised_entries)
 
     @property
     def dispatchable_entries(self) -> tuple[RosterEntry, ...]:
@@ -1189,6 +1410,9 @@ class Roster:
             'count': self.count,
             'allowed_count': len(self.allowed_entries),
             'denied_count': len(self.denied_entries),
+            'unrecognised_count': len(self.unrecognised_entries),
+            'unrecognised_tasks': [task.as_dict() for task in self.unrecognised_tasks],
+            'unknown_families': list(self.unknown_families),
             'dispatchable_count': len(self.dispatchable_entries),
             'claimed_count': len(self.claimed_entries),
             'nothing_available': self.nothing_available,
@@ -2583,16 +2807,19 @@ def enumerate_roster(
             entries.append(claimed)
             continue
         candidates = _title_candidates(row, action, action_labels)
-        wrapped = _joined_known_title(candidates)
-        title: str | None
-        subtitle: str | None
-        if wrapped is not None:
-            title, consumed = wrapped
-            subtitle = ' '.join(box.text.strip() for box in candidates[consumed:] if box.text.strip()) or None
-            title_elements = tuple(box.text for box in candidates[:consumed])
-        else:
-            title, subtitle = _copy_text(candidates)
-            title_elements = (candidates[0].text,) if candidates else ()
+        card_lines, card_boxes, current_start = _card_lines(
+            row,
+            action,
+            action_labels,
+            rows=expanded,
+            index=index,
+            cluster_of=cluster_of,
+            tolerance=tolerance,
+        )
+        resolved = _resolve_card_title(candidates, card_lines, current_start, catalogue, card_boxes)
+        title = resolved.title
+        subtitle = resolved.subtitle
+        title_elements = tuple(box.text for box in resolved.title_boxes)
         if title is None:
             # An action-bearing row with no readable title is not a roster
             # row. Counting it keeps the read honest: it can never become an
@@ -2611,8 +2838,35 @@ def enumerate_roster(
         # said "unassigned" (#185).
         orphan = orphan_actions.get(id(action))
         entry_action = None if orphan is not None else action
-        policy_context = _policy_context(snapshot, row, candidates, action=action, title_elements=title_elements)
+        policy_context = _policy_context(
+            snapshot,
+            row,
+            candidates,
+            action=action,
+            title_elements=title_elements,
+            subtitle_elements=tuple(box.text for box in resolved.subtitle_boxes),
+        )
         decision = catalogue.decide(title, subtitle=subtitle, context=policy_context)
+        inferred = decision.inferred
+        if entry_action is not None and decision.denied and decision.rule is None:
+            owned_title = ' '.join(policy_context.title_elements)
+            owned_subtitle = ' '.join(policy_context.subtitle_elements)
+            owns_card = normalize(owned_title) == normalize(title) and (
+                subtitle is None or normalize(owned_subtitle) == normalize(subtitle)
+            )
+            inferred_decision = (
+                infer_timed_decision(
+                    title,
+                    subtitle,
+                    card_text=_join_boxes(card_lines),
+                    action=entry_action.text,
+                )
+                if owns_card
+                else None
+            )
+            if inferred_decision is not None:
+                decision = inferred_decision
+                inferred = True
         entries.append(
             RosterEntry(
                 title=title,
@@ -2622,6 +2876,11 @@ def enumerate_roster(
                 decision=decision,
                 row=row,
                 policy_context=policy_context,
+                card_box=_card_rect(card_boxes, snapshot),
+                label_fragments=tuple(box.text for box in resolved.title_boxes),
+                reconstructed=resolved.reconstructed,
+                inferred=inferred,
+                frame=snapshot,
             ),
         )
         if orphan is None:
@@ -3986,6 +4245,191 @@ def _copy_text(candidates: Sequence[TextBox]) -> tuple[str | None, str | None]:
     return title, subtitle or None
 
 
+@dataclass(frozen=True, slots=True)
+class _CardTitle:
+    """The title/subtitle resolved from one card's geometry."""
+
+    title: str | None
+    subtitle: str | None
+    title_boxes: tuple[TextBox, ...]
+    subtitle_boxes: tuple[TextBox, ...]
+    card_boxes: tuple[TextBox, ...]
+    reconstructed: bool
+
+
+def _card_lines(
+    row: Row,
+    action: TextBox,
+    action_labels: Sequence[str],
+    *,
+    rows: Sequence[Row],
+    index: int,
+    cluster_of: Mapping[int, int],
+    tolerance: float,
+) -> tuple[tuple[TextBox, ...], tuple[TextBox, ...], int]:
+    """The text boxes that make up one card, in reading order.
+
+    The action-aware splitter can leave a wrapped title's first line in the row
+    above the ``GO``. Only a neighbouring action-less row from the *same raw
+    OCR cluster* is joined, and only within the derived row tolerance and with
+    horizontal overlap; a different task title or another action ends the card.
+    This is geometry, not a fuzzy lookup: the boxes are still matched as text.
+    """
+    current = _title_candidates(row, action, action_labels)
+    prior: list[TextBox] = []
+    cluster = _cluster_identity(row, cluster_of)
+    if cluster is not None and current:
+        anchor = row
+        for offset in range(index - 1, max(-1, index - 4), -1):
+            previous = rows[offset]
+            if _cluster_identity(previous, cluster_of) != cluster:
+                break
+            if find_action_in_row(previous, action_labels) is not None:
+                break
+            if _is_task_boundary(previous, action_labels):
+                break
+            if anchor.top - previous.bottom > tolerance:
+                break
+            if not _horizontal_overlap(previous, current[0]):
+                break
+            lines = _title_candidates(previous, None, action_labels)
+            if not lines:
+                break
+            prior = [*lines, *prior]
+            anchor = previous
+    card_boxes = (*prior, *row.boxes)
+    return (*prior, *current), tuple(card_boxes), len(prior)
+
+
+def _horizontal_overlap(left: Row, right: TextBox) -> bool:
+    """Whether ``left``'s text shares a horizontal band with ``right``."""
+    _, _, right_edge = right.bbox[:3]
+    return min(left.right, right_edge) > max(left.left, right.bbox[0])
+
+
+def _resolve_card_title(
+    candidates: Sequence[TextBox],
+    card_lines: Sequence[TextBox],
+    current_start: int,
+    catalogue: TaskCatalogue,
+    card_boxes: Sequence[TextBox],
+) -> _CardTitle:
+    """Reconstruct a fragmented label from the card's own boxes.
+
+    The shortest catalogue-matchable span wins, so a title that already matches
+    on its own is never widened into its subtitle. A span may start above the
+    action row (a wrapped title whose tail survived the split) or continue
+    below the first line (a title whose prefix survived). When no catalogue
+    phrase matches, a fragment is still joined to the lines above it so the
+    unknown event carries the whole label rather than the tail.
+    """
+    boxes = tuple(card_boxes)
+    if not candidates:
+        return _CardTitle(None, None, (), (), boxes, False)
+    first = candidates[0]
+    default_subtitle = _join_boxes(candidates[1:])
+    default = _CardTitle(first.text.strip(), default_subtitle, (first,), tuple(candidates[1:]), boxes, False)
+    first_decision = catalogue.decide(first.text.strip())
+    if first_decision.rule is not None and not first_decision.inferred:
+        return default
+
+    first_index = next((position for position, box in enumerate(card_lines) if box is first), current_start)
+    count = len(card_lines)
+    spans: list[tuple[int, int]] = []
+    for start in range(first_index, -1, -1):
+        if start < first_index:
+            spans.append((start, first_index + 1))
+    for end in range(first_index + 2, count + 1):
+        spans.append((first_index, end))
+    spans.sort(key=lambda span: (span[1] - span[0], span[0]))
+
+    for start, end in spans:
+        joined = _strip_dangling_quote(_join_boxes(card_lines[start:end]))
+        decision = catalogue.decide(joined)
+        if decision.rule is None or decision.inferred:
+            continue
+        consumed = tuple(box for box in card_lines[start:end] if box in candidates)
+        remaining = tuple(candidates[len(consumed) :]) if consumed else tuple(candidates[1:])
+        return _CardTitle(
+            joined,
+            _join_boxes(remaining),
+            tuple(card_lines[start:end]),
+            remaining,
+            boxes,
+            True,
+        )
+
+    fragment_index = _fragment_index(candidates)
+    if fragment_index is not None:
+        stop = next(
+            (position for position, box in enumerate(card_lines) if box is candidates[fragment_index]),
+            first_index,
+        )
+        title_boxes = tuple(card_lines[: stop + 1]) if current_start else tuple(candidates[: fragment_index + 1])
+        title = _strip_dangling_quote(_join_boxes(title_boxes))
+        subtitle_boxes = tuple(candidates[fragment_index + 1 :])
+        return _CardTitle(title, _join_boxes(subtitle_boxes), title_boxes, subtitle_boxes, boxes, True)
+    return default
+
+
+def _fragment_index(candidates: Sequence[TextBox]) -> int | None:
+    """The first candidate that reads as a tail, not a whole label."""
+    for index, box in enumerate(candidates):
+        if _looks_like_fragment(box.text):
+            return index
+    return None
+
+
+def _looks_like_fragment(text: str) -> bool:
+    """Whether OCR text is a tail rather than a complete title.
+
+    The measured tails start lower-case (``for you!``) or end in a stray quote
+    (``Recap"``). A normal title/subtitle does neither. The rule deliberately
+    does not guess from length alone: ``Invent a new task`` is a whole unknown
+    title, not a fragment to join to its neighbour.
+    """
+    stripped = text.strip()
+    folded = normalize(stripped)
+    if not folded or _whole_known_title(stripped) is not None:
+        return False
+    if stripped[0].islower():
+        return True
+    return stripped[-1] in '"\u201d\u2019' and len(folded.split()) <= 4
+
+
+def _join_boxes(boxes: Sequence[TextBox]) -> str | None:
+    """Join text boxes in reading order; ``None`` when there is no text."""
+    joined = ' '.join(box.text.strip() for box in boxes if box.text.strip())
+    return joined or None
+
+
+def _strip_dangling_quote(text: str | None) -> str:
+    """Drop an unmatched closing quote left by a tail fragment."""
+    if text is None:
+        return ''
+    stripped = text.strip()
+    if stripped and stripped[-1] in '"\u201d' and stripped.count(stripped[-1]) % 2 == 1:
+        return stripped[:-1].rstrip()
+    return stripped
+
+
+def _card_rect(boxes: Sequence[TextBox], snapshot: Snapshot) -> Rect | None:
+    """The card's own pixel rectangle, clamped to the frame."""
+    if not boxes:
+        return None
+    left = round(min(box.bbox[0] for box in boxes))
+    top = round(min(box.bbox[1] for box in boxes))
+    right = round(max(box.bbox[2] for box in boxes))
+    bottom = round(max(box.bbox[3] for box in boxes))
+    left = max(0, min(left, snapshot.width))
+    top = max(0, min(top, snapshot.height))
+    right = max(0, min(right, snapshot.width))
+    bottom = max(0, min(bottom, snapshot.height))
+    if right <= left or bottom <= top:
+        return None
+    return left, top, right, bottom
+
+
 def _joined_known_title(candidates: Sequence[TextBox]) -> tuple[str, int] | None:
     """The full known title formed by leading OCR boxes, and how many it used.
 
@@ -4019,6 +4463,7 @@ def _policy_context(
     *,
     action: TextBox | None = None,
     title_elements: tuple[str, ...] | None = None,
+    subtitle_elements: tuple[str, ...] | None = None,
 ) -> TaskPolicyContext:
     """Keep row-owned OCR elements separate from the rest of the frame.
 
@@ -4038,7 +4483,9 @@ def _policy_context(
         )
     return TaskPolicyContext(
         title_elements=title_elements if title_elements is not None else ((candidates[0].text,) if candidates else ()),
-        subtitle_elements=tuple(box.text for box in candidates[1:]),
+        subtitle_elements=(
+            subtitle_elements if subtitle_elements is not None else tuple(box.text for box in candidates[1:])
+        ),
         neighbouring_elements=tuple(neighbouring),
     )
 

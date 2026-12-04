@@ -791,6 +791,53 @@ included with the other nine deny keys so the picture is complete; the last stat
 default-deny fallback. `coins_shortcut` (the `Add a coins shortcut` setup row) is a separate
 terminal `no executor`, not a policy refusal (`runner/engine.py:643-658`, `4331-4339`).
 
+### 2.13 Inferred timed visits and unknown-card capture (#220)
+
+Two card reads can be produced before the catalogue is consulted: a row can be a tail fragment of a
+wrapped title, and an unknown row can state its own dwell in plain text. Discovery resolves the first
+from geometry and the second only after every deny and allow rule has missed.
+
+```mermaid
+stateDiagram-v2
+    state "Read action row + adjacent action-less rows in the same raw cluster" as Card
+    state "Join exact OCR text; try shortest catalogue-matchable span" as Rejoin
+    state "Catalogue default deny? rule is None" as Unknown
+    state "Deny rule matched: refuse, never infer" as Refused
+    state "Duration in title/subtitle/card text" as Duration
+    state "Spend/cart/order/redeem/share wording" as Spend
+    state "Synthetic timed_visit browse_wait row" as Timed
+    state "unrecognised_task + card crop + summary line" as Capture
+    [*] --> Card
+    Card --> Rejoin : fragment or wrapped title
+    Card --> Unknown : whole label
+    Rejoin --> Unknown : no catalogue phrase
+    Rejoin --> Refused : deny phrase
+    Rejoin --> Timed : allow phrase
+    Unknown --> Refused : explicit deny rule
+    Unknown --> Duration : default deny
+    Duration --> Spend : duration found
+    Duration --> Capture : no duration
+    Spend --> Capture : deny wording present
+    Spend --> Timed : clear wording
+    Refused --> [*] : never dispatched
+    Timed --> [*] : browse_wait executor, verified by chip/badge/row/balance
+    Capture --> [*] : deny remains the action
+```
+
+The reconstruction spans one raw OCR card: the action row plus at most three action-less rows
+above it, within the frame-derived row tolerance and horizontal overlap. A different task title or
+another action ends it. The joined text is still matched exactly; a fragment cannot become a family
+by similarity. The timed row is the only inferred allow: `wait_seconds` is the stated duration plus
+a 5 s poll margin, and completion is proved by the same browse evidence as a catalogue
+`browse_wait` row, never by the tap. Purchase/cart/order/checkout/redeem/share/invite/spend wording
+keeps a duration card on the deny path; the catalogue deny list is checked first and is unchanged.
+
+After those paths, a row with no key and no rule yields the `unrecognised_task` event, a crop of its
+card under the run's `shots/`, and one summary line naming the unknown family. The event carries the
+label fragments, subtitle, action glyph, badge and card geometry. Deny remains the default action:
+nothing unknown is dispatched. A recurring unknown is closed by adding its measured contract to
+`specs/tasks.yaml`, after which the exact allow pattern replaces the inference.
+
 ## 3. The fallback table
 
 ### 3.1 Failure codes — complete against `FailureCode`

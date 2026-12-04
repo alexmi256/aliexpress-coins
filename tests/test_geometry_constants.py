@@ -51,6 +51,7 @@ ALLOWED: dict[tuple[str, int | float], _Allowed] = {
     ('runner/config.py', 30): _Allowed(2, 'run-retention default in runs, not pixels'),
     ('runner/config.py', 59): _Allowed(1, 'clock minute range, not pixels'),
     ('runner/config.py', 64): _Allowed(1, 'absolute task-dispatch backstop (#166), not pixels'),
+    ('runner/engine.py', 48): _Allowed(1, 'unknown-card crop filename stem length, not pixels'),
     ('runner/engine.py', 64): _Allowed(1, 'absolute coverage-sample backstop (#177), not pixels'),
     ('runner/config.py', 180): _Allowed(1, 'schedule jitter in seconds, not pixels'),
     ('runner/config.py', 1200.0): _Allowed(1, 'run wall-clock budget in seconds'),

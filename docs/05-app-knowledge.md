@@ -300,6 +300,42 @@ completed the shortcut row from the inline summary (`187 -> 188` by `balance_del
 Its night was still `incomplete_roster` only because `daily_checkin`, `learn_to_save` and
 `notifications` were not offered in any read; no offered allowed row was left unclaimed.
 
+### 4g. Unknown cards, fragments and the duration heuristic ✅/⬜ (#220)
+
+The 2026-12-04 `Earn more` sheet offered four rows the catalogue did not name. Two reached the roster as
+fragments because OCR read the tail of a wrapped card (`Recap"` from `View your Coins Savings Recap`,
+`for you!` from `Coupons & shopping credits for you!`). One was a new title (`Daily quiz challenge`), and
+one stated its contract in plain text (`Browse this page for 15s to earn`).
+
+**Reconstruction is geometry, not a fuzzy match.** When the action-aware splitter leaves a wrapped
+title's first line above the `GO`, discovery gathers the action-less rows from the *same raw OCR
+cluster*, within the frame-derived row tolerance and with horizontal overlap, and joins their text
+before the catalogue lookup. A different task title or another action ends the card. Only an
+exact catalogue phrase (or a plain duration guard below) can turn the joined text into a family.
+The catalogue's allow patterns are unchanged; `Recap"` is never fuzzy-matched to a family.
+
+**A stated duration is inferred only after every catalogue rule missed.** A card whose title,
+subtitle or another of its own card boxes matches `\b\d+\s*(s|sec|secs|second|seconds)\b` becomes a synthetic `timed_visit`
+`browse_wait` row with `wait_seconds = stated seconds + 5 s` (the measured margin for a chip that
+starts during load). The executor still polls the right-edge chip and verifies by the row/badge/
+balance evidence; elapsed time or the tap alone is never completion. Unknown rows are denied by
+default, so this is the only inferred allow. It does not add a YAML pattern.
+
+**The deny path outranks the heuristic.** If any catalogued deny rule matches, the row stays refused,
+whatever duration it states. After that, text containing purchase/cart/order/checkout/redeem/share/
+invite/spend language is also kept on the deny path, including `redeem`, which is not a catalogue
+deny key. The deny list itself is unchanged.
+
+**A remaining unknown is captured, not hidden.** Each default-deny row produces an
+`unrecognised_task` event with its label fragments, subtitle, action glyph, badge, card geometry and
+surface, a saved crop of that card under `shots/` (cut from the frame that carried it), and one
+summary line naming the unknown families. The event is recorded once per run. The same record is in
+`run.json` and the roster block. Deny remains the action: an unknown row is never dispatched.
+
+The loop closes in `specs/tasks.yaml`: a recurring captured label is filed as a measured catalogue
+entry on its next sighting (with its duration, destination, badge/return contract measured), at which
+point the exact allow pattern replaces the inference for that family.
+
 ## 5. Reward mechanics ✅
 
 - **Daily check-in (two independent claims) ✅:** streak-row `Collect` (+2 coins, disappears) and
