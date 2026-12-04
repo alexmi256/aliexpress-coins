@@ -678,8 +678,8 @@ def test_not_popup_errors_are_rejected(
         load_popup_corpus(path)
 
 
-def test_a_not_popup_may_reuse_a_reviewed_state_frame(tmp_path: Path) -> None:
-    state = _png(tmp_path / 'tests' / 'data' / 'states' / 'demo.png', size=(1200, 2000))
+def test_a_not_popup_fixture_must_live_in_the_popup_fixture_directory(tmp_path: Path) -> None:
+    _png(tmp_path / 'tests' / 'data' / 'states' / 'demo.png', size=(1200, 2000))
     document = _document(
         not_popups=[
             {
@@ -692,9 +692,8 @@ def test_a_not_popup_may_reuse_a_reviewed_state_frame(tmp_path: Path) -> None:
     )
     path = _write_object(tmp_path, document)
 
-    corpus = load_popup_corpus(path)
-
-    assert corpus.not_popups[0].fixture == state.resolve()
+    with pytest.raises(PopupSpecError, match=r'must be a \.png under tests/data/popups/'):
+        load_popup_corpus(path)
 
 
 def test_a_fixture_cannot_escape_the_reviewed_directory(tmp_path: Path) -> None:

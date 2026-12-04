@@ -213,15 +213,6 @@ not_popups:
   # A page card can occupy the same bright inset geometry as a dialog. These
   # reviewed frames pin the negative case: the classifier must call them page
   # content, not POPUP, so the dismissal loop never tries to close the page.
-  - name: coins_page_20261204_card
-    why: >-
-      The restyled 2026-12-04 coin page's white Daily coins card is inset from
-      every edge and fills roughly x=0.01..0.97, y=0.35..0.97, the same
-      geometry the panel detector reads as a dialog. The Coins header and the
-      anchored wallet balance remain fully visible above it, so the frame is
-      the coin page, not an overlay (issue #224).
-    observed_at: {width: 1200, height: 2000, density: 240, sdk: 35}
-    fixture: tests/data/states/coins_page_20261204.png
   - name: coins_page_20261204_restyled
     why: >-
       The live 2026-12-04 restyled coin page with the reward pills +30/+5/+5/+5.

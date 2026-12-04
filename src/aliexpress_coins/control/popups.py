@@ -60,14 +60,6 @@ TEMPLATE_PREFIX = 'assets/templates/'
 FIXTURE_PREFIX = 'tests/data/popups/'
 """Full-frame fixtures are reviewed captures and live in exactly one directory."""
 
-STATES_FIXTURE_PREFIX = 'tests/data/states/'
-"""Reviewed full frames for the screen-state suite.
-
-A ``not_popups`` sample may point here so the negative case reuses the captured
-coin page rather than committing the same image twice. Only popup corpus
-fixtures use it; ordinary popup families stay under :data:`FIXTURE_PREFIX`.
-"""
-
 _FAMILY_PATTERN = re.compile(r'[a-z][a-z0-9_]*')
 _PROFILE_PATTERN = re.compile(r'[0-9a-f]{16}')
 
@@ -1099,12 +1091,7 @@ def _not_popups(value: object, root: Path) -> tuple[NotPopupFrame, ...]:
         if name in seen:
             raise PopupSpecError(f'duplicate not_popups sample: {name!r}')
         seen.add(name)
-        fixture = _optional_fixture(
-            mapping.get('fixture'),
-            f'{where}.fixture',
-            root,
-            prefixes=(FIXTURE_PREFIX, STATES_FIXTURE_PREFIX),
-        )
+        fixture = _optional_fixture(mapping.get('fixture'), f'{where}.fixture', root)
         if fixture is None:
             raise PopupSpecError(f'{where}.fixture is required')
         samples.append(
@@ -1266,21 +1253,13 @@ def _observed_at(value: object, where: str) -> ObservedGeometry:
     )
 
 
-def _optional_fixture(
-    value: object,
-    where: str,
-    root: Path,
-    *,
-    prefixes: tuple[str, ...] = (FIXTURE_PREFIX,),
-) -> Path | None:
+def _optional_fixture(value: object, where: str, root: Path) -> Path | None:
     if value is None:
         return None
     relative = _text(value, where)
-    prefix = next((candidate for candidate in prefixes if relative.startswith(candidate)), None)
-    if prefix is None or not relative.endswith('.png'):
-        allowed = ' or '.join(prefixes)
-        raise PopupSpecError(f'{where} must be a .png under {allowed}')
-    path = _contained(root / relative, root, prefix, where)
+    if not relative.startswith(FIXTURE_PREFIX) or not relative.endswith('.png'):
+        raise PopupSpecError(f'{where} must be a .png under {FIXTURE_PREFIX}')
+    path = _contained(root / relative, root, FIXTURE_PREFIX, where)
     if not path.is_file():
         raise PopupSpecError(f'{where} does not exist: {path}')
     _check_png(path, where)
