@@ -805,7 +805,7 @@ stateDiagram-v2
     state "Deny rule matched: refuse, never infer" as Refused
     state "Duration in title/subtitle/card text" as Duration
     state "Spend/cart/order/redeem/share wording" as Spend
-    state "Synthetic timed_visit browse_wait row" as Timed
+    state "Synthetic timed_visit_<label> browse_wait row" as Timed
     state "unrecognised_task + card crop + summary line" as Capture
     [*] --> Card
     Card --> Rejoin : fragment or wrapped title

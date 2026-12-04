@@ -584,7 +584,7 @@ def infer_timed_visit(
     if not label or not _normalise(label):
         return None
     spec = AllowedTaskSpec(
-        key=TIMED_VISIT_KEY,
+        key=timed_visit_key(label),
         label_patterns=(label,),
         category=TaskCategory.BROWSE_WAIT,
         wait_seconds=float(seconds) + TIMED_VISIT_MARGIN_SECONDS,
@@ -596,6 +596,12 @@ def infer_timed_visit(
         ),
     )
     return spec, match.group(0), field
+
+
+def timed_visit_key(title: str) -> str:
+    """A stable per-label key so two timed cards do not share one daily limit."""
+    slug = '_'.join(_normalise(title).split()) or 'card'
+    return f'{TIMED_VISIT_KEY}_{slug}'
 
 
 def _first_duration_match(*texts: str | None) -> re.Match[str] | None:

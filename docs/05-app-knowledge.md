@@ -315,8 +315,8 @@ exact catalogue phrase (or a plain duration guard below) can turn the joined tex
 The catalogue's allow patterns are unchanged; `Recap"` is never fuzzy-matched to a family.
 
 **A stated duration is inferred only after every catalogue rule missed.** A card whose title,
-subtitle or another of its own card boxes matches `\b\d+\s*(s|sec|secs|second|seconds)\b` becomes a synthetic `timed_visit`
-`browse_wait` row with `wait_seconds = stated seconds + 5 s` (the measured margin for a chip that
+subtitle or another of its own card boxes matches `\b\d+\s*(s|sec|secs|second|seconds)\b` becomes a synthetic
+`timed_visit_<label>` `browse_wait` row with `wait_seconds = stated seconds + 5 s` (the measured margin for a chip that
 starts during load). The executor still polls the right-edge chip and verifies by the row/badge/
 balance evidence; elapsed time or the tap alone is never completion. Unknown rows are denied by
 default, so this is the only inferred allow. It does not add a YAML pattern.

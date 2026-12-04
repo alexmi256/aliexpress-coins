@@ -4567,6 +4567,11 @@ def _claimable_task_failures(
             continue
         keys = _SIGNIN_KEYS if task.key in _SIGNIN_KEYS else {task.key}
         specs = [candidate for candidate in catalogue.allowed if candidate.key in keys]
+        if not specs:
+            # An inferred timed family is not in the catalogue. A failed
+            # dispatch of it is still unclaimed work, not an exhausted day.
+            failures.append(task)
+            continue
         exhausted = True
         for spec in specs:
             count = _daily_count(state, spec.key)

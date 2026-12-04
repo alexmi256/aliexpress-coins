@@ -21,6 +21,7 @@ from aliexpress_coins.perception.layout import Row
 from aliexpress_coins.perception.snapshot import Snapshot, TextBox
 from aliexpress_coins.runner import engine
 from aliexpress_coins.runner.report import RunReport
+from aliexpress_coins.runner.state import DailyStateStore
 from aliexpress_coins.tasks import discovery as discovery_module
 from aliexpress_coins.tasks.catalogue import (
     TIMED_VISIT_KEY,
@@ -254,8 +255,80 @@ def test_dispatch_gate_uses_the_card_text_for_the_inferred_fallback(catalogue: T
 
     authorized = DispatchGate(catalogue, surface='boost_page').authorize(raw)
 
-    assert authorized.key == TIMED_VISIT_KEY
+    assert authorized.key is not None
+    assert authorized.key.startswith(TIMED_VISIT_KEY)
     assert authorized.category is TaskCategory.BROWSE_WAIT
+
+
+def test_dispatch_gate_accepts_a_row_discovery_already_inferred_from_card_text(
+    catalogue: TaskCatalogue,
+) -> None:
+    unknown = enumerate_roster(_card(('Mystery card', 100.0)), catalogue).entries[0]
+    key = f'{TIMED_VISIT_KEY}_mystery_card'
+    spec = AllowedTaskSpec(
+        key=key,
+        label_patterns=('Mystery card',),
+        category=TaskCategory.BROWSE_WAIT,
+        wait_seconds=20,
+    )
+    inferred = TaskDecision(
+        title='Mystery card',
+        subtitle=None,
+        decision=DecisionKind.ALLOW,
+        rule=key,
+        reason=None,
+        spec=spec,
+        inferred=True,
+    )
+    raw = replace(
+        unknown,
+        decision=inferred,
+        inferred=True,
+        label_fragments=('Mystery card', 'stay 15s'),
+        row=Row((*unknown.row.boxes, _box('stay 15s', 80, 200, 500, 240))),
+        policy_context=TaskPolicyContext(title_elements=('Mystery card',), subtitle_elements=()),
+    )
+    assert raw.unrecognised is False
+
+    authorized = DispatchGate(catalogue, surface='boost_page').authorize(raw)
+
+    assert authorized.key == key
+    assert authorized.inferred is True
+
+
+def test_a_catalogue_matching_subtitle_is_not_absorbed_into_an_unknown_title(
+    catalogue: TaskCatalogue,
+) -> None:
+    entry = enumerate_roster(_card(('Mystery card', 100.0), ('Add to cart', 150.0)), catalogue).entries[0]
+
+    assert entry.title == 'Mystery card'
+    assert entry.subtitle == 'Add to cart'
+    assert entry.denied
+    assert entry.rule == 'spending_cart'
+    assert entry.reconstructed is False
+
+
+def test_a_failed_inferred_timed_row_remains_claimable_work(
+    tmp_path: Path,
+    catalogue: TaskCatalogue,
+) -> None:
+    report = RunReport(tmp_path / 'runs', 'run-220-claimable', budget_seconds=10.0, started_at=CAPTURED_AT)
+    report.record_task(
+        title='Mystery timed card',
+        key=f'{TIMED_VISIT_KEY}_mystery_timed_card',
+        category=TaskCategory.BROWSE_WAIT.value,
+        outcome='failed',
+        verification='no_change',
+        detail='unverified',
+        duration_seconds=1.0,
+        completed=False,
+        result={},
+    )
+    state = DailyStateStore(tmp_path / 'state', clock=lambda: CAPTURED_AT)
+
+    failures = engine._claimable_task_failures(report, state, catalogue)
+
+    assert [task.key for task in failures] == [f'{TIMED_VISIT_KEY}_mystery_timed_card']
 
 
 def test_enumeration_uses_the_inferred_fallback_for_duration_outside_the_title(

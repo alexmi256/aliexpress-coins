@@ -152,18 +152,19 @@ def test_a_duration_row_becomes_a_verified_timed_visit(
     entry = roster.entries[0]
     assert entry.inferred
     assert entry.allowed
-    assert entry.key == INFERRED_TIMED_KEY == TIMED_VISIT_KEY
+    assert entry.key is not None
+    assert entry.key.startswith(INFERRED_TIMED_KEY)
     assert entry.category is TaskCategory.BROWSE_WAIT
     assert entry.spec is not None
     assert entry.spec.wait_seconds == 15.0 + TIMED_VISIT_MARGIN_SECONDS
-    assert entry.rule == TIMED_VISIT_KEY
+    assert entry.rule == entry.key
     assert entry.dispatch_target is not None
     assert entry.unrecognised is False
     assert roster.unrecognised_tasks == ()
 
     authorized = DispatchGate(catalogue, surface='boost_page').authorize(entry)
     assert authorized.authorized
-    assert authorized.key == TIMED_VISIT_KEY
+    assert authorized.key == entry.key
     assert authorized.category is TaskCategory.BROWSE_WAIT
 
 
@@ -278,7 +279,7 @@ def test_infer_timed_task_reads_card_text_without_policy_context(catalogue: Task
     assert decision is not None
     assert decision.inferred
     assert decision.spec is not None
-    assert decision.spec.key == TIMED_VISIT_KEY
+    assert decision.spec.key.startswith(TIMED_VISIT_KEY)
 
 
 def test_an_unknown_row_saves_its_card_crop_and_one_event(

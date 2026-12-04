@@ -972,7 +972,7 @@ def infer_timed_decision(
 
 def infer_timed_task(entry: RosterEntry) -> TaskDecision | None:
     """Apply :func:`infer_timed_decision` to an otherwise unrecognised entry."""
-    if not entry.unrecognised:
+    if not entry.unrecognised and not (entry.inferred and entry.decision.allowed):
         return None
     title = entry.title
     subtitle = entry.subtitle
@@ -4344,6 +4344,13 @@ def _resolve_card_title(
     spans.sort(key=lambda span: (span[1] - span[0], span[0]))
 
     for start, end in spans:
+        if start == first_index and not any(
+            _looks_like_fragment(box.text) for box in card_lines[first_index + 1 : end]
+        ):
+            # A later line is the card's subtitle unless it reads as a wrapped
+            # title continuation. Do not widen a whole unknown title into a
+            # subtitle that happens to match a deny or allow phrase (#220).
+            continue
         joined = _strip_dangling_quote(_join_boxes(card_lines[start:end]))
         decision = catalogue.decide(joined)
         if decision.rule is None or decision.inferred:
