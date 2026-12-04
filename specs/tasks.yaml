@@ -269,6 +269,7 @@ allowed:
   - key: notifications
     label_patterns:
       - Turn on notifications
+      - Enable notifications
       - Stay informed when rewards drop
     category: notification
     wait_seconds: 0
@@ -276,8 +277,9 @@ allowed:
     max_per_run: 1
     notes: >-
       The reward was credited on the row's GO even though POST_NOTIFICATIONS
-      stayed `ignore` (docs/05 §5b). The system dialog needs its own handling
-      (#28).
+      stayed `ignore` (docs/05 §5b). The 2026-12-04 restyled row reads
+      `Enable notifications`; it is the same family, not a new task. The system
+      dialog needs its own handling (#28).
 
 denied:
   - key: game_play_and_earn

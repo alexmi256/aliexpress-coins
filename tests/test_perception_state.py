@@ -34,6 +34,7 @@ STATES = DATA / 'states'
 
 _EXPECTED: dict[str, ScreenState] = {
     'coins.png': ScreenState.PAGE,
+    'coins_page_20261204.png': ScreenState.PAGE,
     'account.png': ScreenState.PAGE,
     'launch_modal.png': ScreenState.POPUP,
     'skeleton.png': ScreenState.LOADING,
