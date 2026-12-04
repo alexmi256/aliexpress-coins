@@ -308,6 +308,26 @@ def test_a_catalogue_matching_subtitle_is_not_absorbed_into_an_unknown_title(
     assert entry.reconstructed is False
 
 
+def test_a_capitalised_known_title_continuation_still_rejoins(catalogue: TaskCatalogue) -> None:
+    entry = enumerate_roster(
+        _card(('Learn to save', 100.0), ('Money with Coins Credits', 150.0)),
+        catalogue,
+    ).entries[0]
+
+    assert entry.title == 'Learn to save money with Coins Credits'
+    assert entry.key == 'learn_to_save'
+    assert entry.subtitle is None
+    assert entry.reconstructed is True
+
+
+def test_a_non_ascii_timed_label_gets_a_valid_ascii_key() -> None:
+    inferred = infer_timed_visit('Café 15s', None)
+
+    assert inferred is not None
+    assert inferred[0].key == 'timed_visit_cafe_15s'
+    assert inferred[0].key.isascii()
+
+
 def test_a_failed_inferred_timed_row_remains_claimable_work(
     tmp_path: Path,
     catalogue: TaskCatalogue,

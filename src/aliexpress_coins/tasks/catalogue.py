@@ -599,8 +599,9 @@ def infer_timed_visit(
 
 
 def timed_visit_key(title: str) -> str:
-    """A stable per-label key so two timed cards do not share one daily limit."""
-    slug = '_'.join(_normalise(title).split()) or 'card'
+    """A stable ASCII per-label key so two timed cards do not share one limit."""
+    folded = unicodedata.normalize('NFKD', title).encode('ascii', 'ignore').decode('ascii').casefold()
+    slug = '_'.join(re.findall(r'[a-z0-9]+', folded)) or 'card'
     return f'{TIMED_VISIT_KEY}_{slug}'
 
 

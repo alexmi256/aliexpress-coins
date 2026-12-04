@@ -4329,6 +4329,12 @@ def _resolve_card_title(
     first = candidates[0]
     default_subtitle = _join_boxes(candidates[1:])
     default = _CardTitle(first.text.strip(), default_subtitle, (first,), tuple(candidates[1:]), boxes, False)
+    wrapped = _joined_known_title(candidates)
+    if wrapped is not None:
+        title, consumed_count = wrapped
+        title_boxes = tuple(candidates[:consumed_count])
+        subtitle_boxes = tuple(candidates[consumed_count:])
+        return _CardTitle(title, _join_boxes(subtitle_boxes), title_boxes, subtitle_boxes, boxes, True)
     first_decision = catalogue.decide(first.text.strip())
     if first_decision.rule is not None and not first_decision.inferred:
         return default
