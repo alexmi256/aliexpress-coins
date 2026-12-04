@@ -406,6 +406,7 @@ class _CoverageTracker:
             roster.unreadable_count
             or roster.scroll_surface_lost
             or roster.scroll_surface_unconfirmed
+            or roster.scroll_start_unconfirmed
             or roster.surface_variant
             in {
                 Surface.UNKNOWN,
@@ -3065,6 +3066,7 @@ def _recheck_acted_row(
             route=opened.route,
             settle=context.config.settle_seconds,
             sleep=context.sleep,
+            start_at_top=True,
         )
         fresh = next((candidate for candidate in fresh_roster.entries if candidate.key == key), None)
         if fresh is None and fresh_roster.incomplete:
@@ -3862,11 +3864,12 @@ def _observe(
                 route=opened.route if route is None else route,
                 settle=context.config.settle_seconds,
                 sleep=context.sleep,
-                # No tap means the sheet was already open, so it can be at any
-                # scroll position from the previous read. Prove the top first;
-                # reading from the bottom collapsed a fresh-day roster to one
-                # row and let the night be called complete (#137).
-                start_at_top=opened.tap is None,
+                # A tapped sheet can still reopen at the app's remembered scroll
+                # position, so a tap is not proof of the top. Prove it on every
+                # read; a read that cannot prove its start is reported as
+                # incomplete rather than passed off as a full enumeration
+                # (#137, #221).
+                start_at_top=True,
             )
             if context.scroll_rosters and previous is not None and previous.scroll_attempts > 0
             else None
@@ -3919,7 +3922,7 @@ def _pass_restart_reason(
         return 'the task surface is unknown'
     if roster.surface_variant is Surface.EMPTY_BOOST:
         return 'the Coins boost page is the documented load fault'
-    if roster.scroll_surface_unconfirmed or roster.scroll_surface_lost:
+    if roster.scroll_surface_unconfirmed or roster.scroll_start_unconfirmed or roster.scroll_surface_lost:
         return f'surface_lost: the Coins boost list was not read from a confirmed surface ({roster.warning})'
     if not roster.entries and roster.unreadable_count:
         # A frame with only unreadable action rows is not an empty day. Restart
@@ -4303,6 +4306,7 @@ def _record_roster_diagnostics(roster: Roster, logger: logging.Logger) -> None:
             blocking_unassigned_action_count=roster.blocking_unassigned_action_count,
             unreadable_count=roster.unreadable_count,
             surface_unconfirmed=roster.scroll_surface_unconfirmed,
+            start_unconfirmed=roster.scroll_start_unconfirmed,
             split_failures=[failure.as_dict() for failure in roster.split_failures],
         ),
     )
@@ -4470,6 +4474,7 @@ def _roster_incomplete_without_rotation(roster: dict[str, Any] | None) -> bool:
         or roster.get('scroll_limit_reached')
         or roster.get('scroll_surface_lost')
         or roster.get('scroll_surface_unconfirmed')
+        or roster.get('scroll_start_unconfirmed')
         or any(not failure.get('recovered', False) and not failure.get('settled', False) for failure in split_failures)
     )
 

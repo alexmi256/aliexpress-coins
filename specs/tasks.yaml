@@ -144,8 +144,8 @@ allowed:
       - Check out this page for 15 seconds
     category: browse_wait
     wait_seconds: 15
-    repeatable: false
-    max_per_run: 1
+    repeatable: true
+    max_per_run: 3
     notes: >-
       A timed view row measured on the 2026-11-23 coin page: ~15 s wait, +1 coin,
       no purchase step (docs/05 §5b). `Check out this page for 15 seconds` is
@@ -153,8 +153,12 @@ allowed:
       `GO`; it proves the split title and button are one card and is not an
       allow pattern of its own. It sits above the mini-app shortcut strip
       (Merge Boss / Play & Earn / Prize Land); those tiles are the games, not
-      this row. Repeatability and the destination page's own marker are
-      unresolved, so one completion per day is the conservative bound.
+      this row. On 2026-12-04 the row was offered at `0/3`, so the measured
+      contract is three rounds; every round is verified by the badge advancing
+      (`0/3 -> 1/3 -> 2/3`) or, on the last round, the row going. A 15 s view
+      whose badge does not advance is recorded as `progress_unchanged`, not as
+      a completion (#221). The destination page's own marker remains
+      unresolved.
 
   - key: shopping_credits_checkin
     label_patterns:

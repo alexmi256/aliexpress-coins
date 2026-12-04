@@ -2375,8 +2375,9 @@ def test_an_exhausted_top_restore_marks_the_roster_unconfirmed(
         start_at_top=True,
     )
 
-    assert roster.scroll_surface_unconfirmed is True
+    assert roster.scroll_start_unconfirmed is True
     assert roster.incomplete is True
+    assert 'did not prove it was at the top' in (roster.warning or '')
     assert len(device.swipes) == 2
 
 

@@ -50,9 +50,10 @@ does this, and the diagram follows it:
 5. `balance-before` is read **before** discovery; `_record_balance_before()` itself uses the
    bounded shortcut return (`runner/engine.py:1184-1192`, `5234-5284`).
 6. Discovery fires the shortcut and, on that first fire only, the additive widget visit; it opens
-   the boost sheet, reads the roster and applies the one warm re-entry when the sheet is empty
-   (`runner/engine.py:1193-1198`, `tasks/discovery.py:3244-3262`; widget hook
-   `runner/engine.py:1074-1107`).
+   the boost sheet, proves the list is at its top, reads the roster and applies the one warm re-entry
+   when the sheet is empty (`runner/engine.py:1193-1198`, `tasks/discovery.py:3244-3262`; widget hook
+   `runner/engine.py:1074-1107`). A read that cannot prove its top is `scroll_start_unconfirmed`
+   and cannot close the night (#221).
 7. The walk samples the rotating sheet into a union, reconciles claimed badges and settles split
    cards, then selects a row by cost order (`runner/engine.py:1263-1336`, `1397-1587`,
    `_CATEGORY_COST` at `841-849`).
@@ -378,9 +379,9 @@ stateDiagram-v2
 
 ✅ Measured: six completed sponsored rounds took **185.4 s** in `20261202T100653Z` and **200.7 s**
 in `20261201T100728Z`; per-round seconds ranged **20.5–44.6 s**. `super_discounts` uses the same
-machine with `max_per_run: 1` (`specs/tasks.yaml:130-147`). `learn_to_save` is also catalogued as
+machine with `max_per_run: 3` (`specs/tasks.yaml:140-161`). `learn_to_save` is also catalogued as
 `browse_wait` but was not offered in any selected run; its destination and chip remain ❓
-(`specs/tasks.yaml:161-181`, `docs/05-app-knowledge.md` §5b).
+(`specs/tasks.yaml:175-195`, `docs/05-app-knowledge.md` §5b).
 
 ### 2.4 `surprise_items` (distinct products, rounds)
 
@@ -485,8 +486,11 @@ was **19.4–21.4 s** per visit (runs `20261201T100728Z`, `20261202T100653Z`, `2
 
 ### 2.6 `super_discounts`
 
-A one-round `browse_wait` with `wait_seconds: 15`, `max_per_run: 1` (`specs/tasks.yaml:130-147`).
-It is the §2.3 machine with no badge: completion is `row_gone`/`row_claimed` after a cleared chip.
+A three-round `browse_wait` with `wait_seconds: 15`, `repeatable: true`,
+`max_per_run: 3` (`specs/tasks.yaml:140-161`). It is the §2.3 machine, but its own
+row badge is the round counter: a completed round must advance `0/3 → 1/3 → 2/3`, and the
+final round may instead remove the row. A cleared 15 s chip whose badge did not advance is
+`progress_unchanged`, not a completion (#221).
 
 ```mermaid
 stateDiagram-v2
@@ -494,29 +498,31 @@ stateDiagram-v2
     state "Resolve row, tap GO (browse.py:1107-1368)" as Open
     state "Wait 15 s chip; optional Collect (browse.py:1369-1465)" as Chip
     state "Return via shortcut (browse.py:1483-1523)" as Return
-    state "Verify populated sheet (browse.py:1625-1689)" as Verify
+    state "Verify badge advanced or row gone (browse.py:1625-1689)" as Verify
     state "One re-entry when the first read is unchanged (browse.py:2225-2248)" as Refresh
-    state "Completed: row_gone / row_claimed (browse.py:1690-1716)" as Done
+    state "Completed this round: badge advanced / row_gone / row_claimed (browse.py:1690-1716)" as Done
     state "Skipped: daily_limit / row_vanished / row_complete; no action billed (browse.py:1077-1088, 1256-1274)" as Skipped
     state "Failed: progress_unchanged / no_change / return_failed (browse.py:1500-1523, 1718-1741)" as Failed
     [*] --> Idle
     Idle --> Skipped : daily_limit
-    Idle --> Open : under limit
+    Idle --> Open : under 3 rounds
     Open --> Skipped : row_vanished / row_complete
     Open --> Chip : destination arrived
     Chip --> Return : chip cleared or absent
     Return --> Verify : coins page proved
-    Verify --> Done : row gone/claimed
+    Verify --> Done : badge advanced / row gone / row claimed
     Verify --> Refresh : unchanged on a trusted sheet
     Refresh --> Verify
     Verify --> Failed : still unchanged
+    Done --> Open : another round below 3
     Done --> [*]
     Skipped --> [*]
     Failed --> [*]
 ```
 
 ✅ Two completed visits took **41.6 s** and **42.8 s** (runs `20261203T101629Z`,
-`20261202T100653Z`).
+`20261202T100653Z`). The 2026-12-04 `0/3` capture is
+`tests/data/flows/earn_more_coins_issue_220_sheet_top.png`; the round-count update is #221.
 
 ### 2.7 `shopping_credits_checkin`
 

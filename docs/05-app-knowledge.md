@@ -57,7 +57,7 @@ after it (both accepted, §4f). The roster is server-driven and rotates between 
 | **Visit the page via coins shortcut** | Unlock a daily surprise | +1 | — | allowed: `shortcut_visit` (`shortcut.py`); accepts the shortcut sheet, uses the launcher item, verifies +1 and removes the pin (#130, #158) |
 | Add & start using our widget | Add our widget to your homescreen to use | +1 | — | catalogued `widget`; the run visits the widget layout additively once per run (#205), but the row still has no executor (`no executor`). The first post-fire read on 2026-12-03 showed it already claimed, but there was no pre-fire read, so whether the visit credited it remains ❓ |
 | Search for what you love | Earn by using keywords to explore items | +1 | `0/2` | allowed: `browse` (`search.py`) |
-| View Super discounts | Check out this page for 15 seconds | +1 | — | allowed: `super_discounts` (`browse_wait`, `browse.py`) |
+| View Super discounts | Check out this page for 15 seconds | +1 | `0/3` | allowed: `super_discounts` (`browse_wait`, `browse.py`); three rounds |
 | Place an order on this page | Each order grants you rewards | — | `0/3` | **refused** (`spending_order`) |
 | Add 5 items to your cart | — | — | — | **refused** (`spending_cart`) |
 | Water to win a US $0.10 prize | Water your tree in Prize Land | — | — | **refused** (`currency_water`) |
@@ -100,6 +100,13 @@ attributed to a row that could still dispatch remains `blocking`; `blocking_unas
 separates the two from the raw orphan count. A button that never becomes a row in any frame likewise
 stays unassigned and appears as `GO button(s) across N frame(s) but ... task action(s) were not
 enumerated`; one screenful is no longer enough to call the list clean.
+
+Every production read now proves its **top** before scanning downward, whether the sheet was
+already open or was just re-opened by `Earn more`. A sheet can restore the app's remembered scroll
+position, and a downward scan from there silently omits every row above it; the 2026-12-04 read
+that saw the lower rows but neither top row is issue #221. If the upward restore cannot prove a
+stable top within its bound, the roster is marked `scroll_start_unconfirmed`, reports that rows
+above the scan may be unread, and cannot be a complete enumeration or close the night.
 
 ### 4d. The boost sheet is sampled, not a fixed list ✅/⬜/❓ (#149)
 
@@ -525,6 +532,15 @@ point the exact allow pattern replaces the inference for that family.
   roster refused it as `game_play_and_earn` only because the strip was absorbed upward. The exact
   destination page marker, the full countdown-to-check transition and whether the row repeats are
   ❓; do not infer them from the tiles below the row.
+- **`View Super discounts` is a three-round row ✅ (2026-12-04, #221).** The operator's `Earn more`
+  screen showed `View Super discounts (0/3)`, and the same day's reviewed sheet frame carries a
+  timed browse row at `0/3` (`tests/data/flows/earn_more_coins_issue_220_sheet_top.png`). Three
+  supervised 15 s visits on the same day advanced the badge `0/3 → 1/3 → 2/3` and then removed the
+  row; the balance moved `288 → 293 → 298 → 303` (+5 per round). The catalogue now allows
+  `max_per_run: 3`, and the browse executor verifies each round from the row's own badge, with the
+  last round allowed to settle by the row going. A 15 s view whose badge does not advance is
+  recorded as `progress_unchanged` and is a different defect, not a completion. Only the badge
+  advancing, the row going, or a claimed row settles a round.
 
 ### 5b.1 The dangerous-control scan is scoped by place, not spelling ✅ (#217)
 
