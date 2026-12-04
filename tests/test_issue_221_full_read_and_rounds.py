@@ -12,7 +12,6 @@ Before (scrolled start, no top proof):
     Daily quiz challenge
     Explore sponsored items
     Browse surprise items
-    Browse recently viewed items
 
 After (production read, top proved):
 
@@ -22,7 +21,6 @@ After (production read, top proved):
     Daily quiz challenge
     Explore sponsored items
     Browse surprise items
-    Browse recently viewed items
 """
 
 from __future__ import annotations
