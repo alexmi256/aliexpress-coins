@@ -328,6 +328,35 @@ def test_a_non_ascii_timed_label_gets_a_valid_ascii_key() -> None:
     assert inferred[0].key.isascii()
 
 
+@pytest.mark.parametrize(
+    ('lines', 'key', 'title'),
+    [
+        (
+            (('Each correct', 100.0), ('Answer grants you', 150.0)),
+            'coins_quiz',
+            'Each correct Answer grants you',
+        ),
+        (
+            (('Browse, shop', 100.0), ('And save', 150.0)),
+            'sponsored_items',
+            'Browse, shop And save',
+        ),
+    ],
+)
+def test_capitalised_catalogue_alias_continuations_rejoin(
+    catalogue: TaskCatalogue,
+    lines: tuple[tuple[str, float], ...],
+    key: str,
+    title: str,
+) -> None:
+    entry = enumerate_roster(_card(*lines), catalogue).entries[0]
+
+    assert entry.title == title
+    assert entry.key == key
+    assert entry.subtitle is None
+    assert entry.reconstructed is True
+
+
 def test_a_failed_inferred_timed_row_remains_claimable_work(
     tmp_path: Path,
     catalogue: TaskCatalogue,

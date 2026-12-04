@@ -4339,6 +4339,13 @@ def _resolve_card_title(
     if first_decision.rule is not None and not first_decision.inferred:
         return default
 
+    wrapped = _joined_catalogue_title(candidates, catalogue)
+    if wrapped is not None:
+        title, consumed_count = wrapped
+        title_boxes = tuple(candidates[:consumed_count])
+        subtitle_boxes = tuple(candidates[consumed_count:])
+        return _CardTitle(title, _join_boxes(subtitle_boxes), title_boxes, subtitle_boxes, boxes, True)
+
     first_index = next((position for position, box in enumerate(card_lines) if box is first), current_start)
     count = len(card_lines)
     spans: list[tuple[int, int]] = []
@@ -4441,6 +4448,35 @@ def _card_rect(boxes: Sequence[TextBox], snapshot: Snapshot) -> Rect | None:
     if right <= left or bottom <= top:
         return None
     return left, top, right, bottom
+
+
+def _joined_catalogue_title(
+    candidates: Sequence[TextBox],
+    catalogue: TaskCatalogue,
+) -> tuple[str, int] | None:
+    """A catalogue alias formed by leading OCR boxes, and how many it used.
+
+    ``TASK_TITLES`` is the measured title list, but the catalogue also carries
+    aliases such as ``Each correct answer grants you`` and ``Browse, shop and
+    save``. Joining only when at least one later box is a fragment would leave
+    those capitalized continuations split (#220). A later box that already
+    names a catalogue family on its own is still a subtitle or neighbour, not a
+    continuation, so it is never absorbed into this title.
+    """
+    if len(candidates) < 2:
+        return None
+    for consumed in range(2, len(candidates) + 1):
+        later = candidates[1:consumed]
+        if any(catalogue.decide(box.text.strip()).rule is not None for box in later):
+            continue
+        joined = _join_boxes(candidates[:consumed])
+        if joined is None:
+            continue
+        decision = catalogue.decide(joined)
+        if not decision.allowed or decision.inferred:
+            continue
+        return joined, consumed
+    return None
 
 
 def _joined_known_title(candidates: Sequence[TextBox]) -> tuple[str, int] | None:
