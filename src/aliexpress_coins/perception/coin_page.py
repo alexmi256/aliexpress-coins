@@ -133,6 +133,29 @@ def _find_anchored_balance_number(snapshot: Snapshot) -> float | None:
     return None
 
 
+def has_coin_page_chrome(snapshot: Snapshot) -> bool:
+    """Whether the page's own header and wallet row are plainly visible.
+
+    This is the veto a bright content card needs: the 2026-12-04 coin page's
+    ``Daily coins`` card fills the same rectangle as a dialog, so panel geometry
+    alone is not overlay evidence while the ``Coins`` header and an anchored
+    wallet balance are still on screen. A real modal dims or covers those
+    pixels, so the veto does not disable genuine popup handling (issue #224).
+
+    ``Daily coins`` is deliberately not required here. The card can rise above
+    that heading as the page scrolls while the header and balance stay in
+    place; requiring the section would let the false positive return on the
+    next crop. The legacy redeemable-credits row is accepted for the staged
+    pre-2026-12-04 layout, which has no anchored ``worth`` balance.
+    """
+    legacy = any(_contains(snapshot, marker) for marker in COIN_PAGE_LEGACY_MARKERS)
+    if not (_has_exact_header(snapshot) or legacy):
+        return False
+    if legacy:
+        return True
+    return _find_anchored_balance_number(snapshot) is not None
+
+
 def has_coin_page_structure(snapshot: Snapshot) -> bool:
     """Whether the frame carries the coin page's stable structure.
 
@@ -177,6 +200,7 @@ __all__ = [
     'PRODUCT_DETAIL_ITEM',
     'PRODUCT_DETAIL_MARKERS',
     'find_balance_number',
+    'has_coin_page_chrome',
     'has_coin_page_structure',
     'is_product_detail',
 ]

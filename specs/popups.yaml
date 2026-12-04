@@ -209,6 +209,21 @@ families:
       means a failed dismissal is logged and skipped, not a reason to end the
       run.
 
+not_popups:
+  # A page card can occupy the same bright inset geometry as a dialog. These
+  # reviewed frames pin the negative case: the classifier must call them page
+  # content, not POPUP, so the dismissal loop never tries to close the page.
+  - name: coins_page_20261204_restyled
+    why: >-
+      The live 2026-12-04 restyled coin page with the reward pills +30/+5/+5/+5.
+      Its white Daily coins card is inset from every edge (x≈0.03..0.97,
+      y≈0.35..0.90 in the masked fixture) and has the area/fill the panel
+      detector reads as a dialog, while the status bar, Coins header, anchored
+      wallet balance and Daily coins heading are plainly visible. There is no
+      scrim, no dimming and no close control: the card is page content.
+    observed_at: {width: 1200, height: 2000, density: 240, sdk: 35}
+    fixture: tests/data/popups/not_popup_coins_page_20261204.png
+
 # Recon notes on things that are not popup families:
 #
 # * `already_collected` is an inline state, not an overlay and not a family

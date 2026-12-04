@@ -8,7 +8,9 @@ because a text label is scale-independent while a template crop is tied to one
 rendering and a fallback is only safe on the profile it was measured on. The
 `calibration` section is keyed by the profile id `doctor` prints; a device with
 no row there has no fallback and the popup is reported `popup_unclosable`. The
-comments in the file are the policy; the loader that enforces the schema is
+`not_popups` section pins reviewed frames that look panel-shaped but are page
+content, so the same corpus also guards against a false positive. The comments
+in the file are the policy; the loader that enforces the schema is
 [`src/aliexpress_coins/control/popups.py`](../src/aliexpress_coins/control/popups.py)
 and its tests are
 [`tests/test_control_popups.py`](../tests/test_control_popups.py).

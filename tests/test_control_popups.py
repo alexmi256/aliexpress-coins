@@ -617,6 +617,85 @@ def test_an_unreadable_fixture_is_rejected(tmp_path: Path) -> None:
         load_popup_corpus(path)
 
 
+@pytest.mark.parametrize(
+    ('not_popups', 'message'),
+    [
+        ('not a list', 'must be a list'),
+        (['not a mapping'], 'must be a mapping'),
+        ([{'name': 'Demo', 'why': 'x', 'observed_at': {}, 'fixture': 'tests/data/popups/demo.png'}], 'snake_case'),
+        ([{'why': 'x', 'observed_at': {}, 'fixture': 'tests/data/popups/demo.png'}], 'name must be a string'),
+        (
+            [
+                {'name': 'demo', 'why': 'x', 'observed_at': {}, 'fixture': 'tests/data/popups/demo.png', 'extra': 1},
+            ],
+            'unknown keys',
+        ),
+        (
+            [
+                {
+                    'name': 'demo',
+                    'why': 'x',
+                    'observed_at': {'width': 1200, 'height': 2000, 'density': 240, 'sdk': 35},
+                    'fixture': 'tests/data/popups/demo.png',
+                },
+                {
+                    'name': 'demo',
+                    'why': 'y',
+                    'observed_at': {'width': 1200, 'height': 2000, 'density': 240, 'sdk': 35},
+                    'fixture': 'tests/data/popups/demo.png',
+                },
+            ],
+            'duplicate not_popups sample',
+        ),
+        ([{'name': 'demo', 'why': 'x', 'observed_at': {}}], 'fixture is required'),
+        ([{'name': 'demo', 'why': 'x', 'observed_at': {}, 'fixture': 'elsewhere/demo.png'}], 'must be a .png under'),
+        (
+            [{'name': 'demo', 'why': '  ', 'observed_at': {}, 'fixture': 'tests/data/popups/demo.png'}],
+            'must not be empty',
+        ),
+        (
+            [
+                {
+                    'name': 'demo',
+                    'why': 'x',
+                    'observed_at': {'width': 1200, 'height': 2000, 'density': 240},
+                    'fixture': 'tests/data/popups/demo.png',
+                },
+            ],
+            'sdk must be an integer',
+        ),
+    ],
+)
+def test_not_popup_errors_are_rejected(
+    tmp_path: Path,
+    not_popups: object,
+    message: str,
+) -> None:
+    _fixture(tmp_path)
+    path = _write_object(tmp_path, _document(not_popups=not_popups))
+
+    with pytest.raises(PopupSpecError, match=message):
+        load_popup_corpus(path)
+
+
+def test_a_not_popup_fixture_must_live_in_the_popup_fixture_directory(tmp_path: Path) -> None:
+    _png(tmp_path / 'tests' / 'data' / 'states' / 'demo.png', size=(1200, 2000))
+    document = _document(
+        not_popups=[
+            {
+                'name': 'demo_card',
+                'why': 'a page card',
+                'observed_at': {'width': 1200, 'height': 2000, 'density': 240, 'sdk': 35},
+                'fixture': 'tests/data/states/demo.png',
+            },
+        ],
+    )
+    path = _write_object(tmp_path, document)
+
+    with pytest.raises(PopupSpecError, match=r'must be a \.png under tests/data/popups/'):
+        load_popup_corpus(path)
+
+
 def test_a_fixture_cannot_escape_the_reviewed_directory(tmp_path: Path) -> None:
     _png(tmp_path / 'tests' / 'data' / 'secret.png')
     path = _write_object(

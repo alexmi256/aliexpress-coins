@@ -32,7 +32,11 @@ import numpy as np
 from numpy.typing import NDArray
 from PIL import Image
 
-from aliexpress_coins.perception.coin_page import COIN_PAGE_SECTION, has_coin_page_structure
+from aliexpress_coins.perception.coin_page import (
+    COIN_PAGE_SECTION,
+    has_coin_page_chrome,
+    has_coin_page_structure,
+)
 from aliexpress_coins.perception.errors import StateTimeout
 from aliexpress_coins.perception.matching import (
     DEFAULT_MIN_OCR_SCORE,
@@ -89,6 +93,32 @@ _SCRIM_DIM_FRACTION = 0.8
 _SCRIM_VARIANCE_FRACTION = 0.8
 """A dimmed scrim is a dark border whose texture is flatter than the frame."""
 
+_PAGE_CHROME_OCCLUSION_TOP_FRACTION = 0.30
+"""A panel that starts this high can cover the page's header/balance band.
+
+The coin page's own content card starts below that band, so a bright card at
+this height is not overlay evidence by itself. A panel that reaches into the
+chrome band and spans most of the width is the "divider-less floating card that
+occludes page chrome" case from issue #224.
+"""
+
+_MODAL_DISMISS_LABELS: frozenset[str] = frozenset(
+    {
+        'close',
+        'dismiss',
+        'later',
+        'no thanks',
+        'not now',
+    },
+)
+"""OCR labels that are an explicit modal affordance, not ordinary page copy.
+
+``normalize`` maps a lone multiplication-sign or heavy-x glyph (and a bare
+``x``) to ``close``, so the glyph and word forms share one token. The label only
+counts when its box sits inside the measured panel; a page's own `Later` link
+elsewhere is not overlay evidence.
+"""
+
 _COLLECTION_HEADER_TOP_FRACTION = 0.35
 """A product-collection header sits near the top; a feed section lower down does not."""
 
@@ -116,6 +146,7 @@ TASK_TITLES: tuple[str, ...] = (
     'Water to win a US $0.10 prize',
     'Share coins with friends',
     'Turn on notifications',
+    'Enable notifications',
     'Add a coins shortcut',
     'Add & start using our widget',
     'Search for what you love',
@@ -327,6 +358,12 @@ def classify(snapshot: Snapshot) -> Classification:
     marker wins over the structural loading test, so a real page is never hidden
     behind ``LOADING``; only a frame with no marker is tested for a skeleton.
     A frame with no recognised signal is ``UNKNOWN``.
+
+    A bright inset panel alone is not an overlay: the 2026-12-04 coin page's
+    restyled ``Daily coins`` card fills the same geometry as a dialog. When the
+    coin page's own header and anchored wallet balance are visible, the panel is
+    page content and the page marker below decides the frame. A scrim, modal
+    headline or an inset card without that chrome still wins as ``POPUP``.
     """
     analysis = _analyse(snapshot)
     text = _text_signal(snapshot)
@@ -347,7 +384,13 @@ def classify(snapshot: Snapshot) -> Classification:
             Evidence('error_marker', error.score, f'dead-page text {error.text!r}'),
         )
 
-    if analysis.panel is not None:
+    # A bright inset panel alone is not enough. The page's restyled card can
+    # fill the same rectangle as a dialog, so an inset panel is POPUP only when
+    # there is independent overlay evidence: a scrim, a card that occludes the
+    # page chrome, or a modal affordance. Visible coin-page chrome (header plus
+    # anchored balance) vetoes it; a genuine interstitial dims or covers that
+    # chrome and keeps its POPUP reading.
+    if analysis.panel is not None and _panel_is_overlay(snapshot, analysis):
         panel = analysis.panel
         return _result(
             ScreenState.POPUP,
@@ -622,6 +665,57 @@ def _panel_score(panel: _Panel) -> float:
 def _scrim_score(scrim: _Scrim) -> float:
     dimming = 1.0 - scrim.border_mean / scrim.global_mean
     return min(1.0, 0.6 + max(0.0, dimming))
+
+
+def _panel_is_overlay(snapshot: Snapshot, analysis: _FrameAnalysis) -> bool:
+    """Whether a bright inset panel has independent evidence of being an overlay.
+
+    Panel geometry is shared by real dialogs and by the coin page's restyled
+    content card (#224). The panel only decides ``POPUP`` when the scrim covers
+    the page, the card reaches into the header/balance band (occluding chrome),
+    or a modal affordance sits inside it. Fully visible coin-page chrome vetoes
+    the claim regardless of the panel's size.
+    """
+    panel = analysis.panel
+    if panel is None:  # pragma: no cover - the caller only asks when a panel exists
+        return False
+    if analysis.scrim is not None:
+        return True
+    if has_coin_page_chrome(snapshot):
+        return False
+    if panel.top <= _PAGE_CHROME_OCCLUSION_TOP_FRACTION and panel.right - panel.left >= _PANEL_MIN_WIDTH_FRACTION:
+        return True
+    return _has_modal_affordance(snapshot, panel)
+
+
+def _has_modal_affordance(snapshot: Snapshot, panel: _Panel) -> bool:
+    """Whether a dismiss label or glyph sits inside the measured panel."""
+    left, top, right, bottom = _panel_frame_bounds(snapshot, panel)
+    margin_x = (right - left) * 0.05
+    margin_y = (bottom - top) * 0.05
+    for box in snapshot.boxes:
+        if box.score < DEFAULT_MIN_OCR_SCORE or normalize(box.text) not in _MODAL_DISMISS_LABELS:
+            continue
+        x, y = box.center
+        if left - margin_x <= x <= right + margin_x and top - margin_y <= y <= bottom + margin_y:
+            return True
+    return False
+
+
+def _panel_frame_bounds(
+    snapshot: Snapshot,
+    panel: _Panel,
+) -> tuple[float, float, float, float]:
+    """Convert a content-crop panel fraction back to frame pixels."""
+    left, top, right, bottom = _content_bounds(snapshot.width, snapshot.height)
+    content_width = float(right - left)
+    content_height = float(bottom - top)
+    return (
+        left + panel.left * content_width,
+        top + panel.top * content_height,
+        left + panel.right * content_width,
+        top + panel.bottom * content_height,
+    )
 
 
 def _loading_evidence(

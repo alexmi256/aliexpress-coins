@@ -218,6 +218,23 @@ class PopupFamily:
 
 
 @dataclass(frozen=True, slots=True)
+class NotPopupFrame:
+    """A reviewed frame that must *not* be read as an overlay.
+
+    The popup corpus is mostly positive examples: a modal and the way to close
+    it. A restyled page card can match the same bright-panel geometry as a
+    dialog, so the corpus also pins the negative case. This row carries the
+    captured frame and the reason an operator would call it page content,
+    without inventing a close strategy for something that is not a popup.
+    """
+
+    name: str
+    why: str
+    observed_at: ObservedGeometry
+    fixture: Path
+
+
+@dataclass(frozen=True, slots=True)
 class PopupCorpus:
     """A validated popup corpus."""
 
@@ -228,6 +245,7 @@ class PopupCorpus:
     families: tuple[PopupFamily, ...]
     calibrations: tuple[PopupCalibration, ...] = ()
     note: str | None = None
+    not_popups: tuple[NotPopupFrame, ...] = ()
 
     def by_family(self, family: str) -> PopupFamily:
         """Return one family by id, or raise ``KeyError``."""
@@ -272,7 +290,11 @@ def load_popup_corpus(path: str | Path, *, root: str | Path | None = None) -> Po
         raise PopupSpecError(f'invalid YAML in {corpus_path}: {exc}') from exc
 
     document = _mapping(raw, 'corpus')
-    _reject_unknown(document, {'version', 'reference', 'policy', 'calibration', 'families'}, 'corpus')
+    _reject_unknown(
+        document,
+        {'version', 'reference', 'policy', 'calibration', 'families', 'not_popups'},
+        'corpus',
+    )
 
     version = _positive_int(document.get('version'), 'version')
     reference = _reference(document.get('reference'))
@@ -286,6 +308,7 @@ def load_popup_corpus(path: str | Path, *, root: str | Path | None = None) -> Po
     _validate_calibrations(calibrations, families)
     families, calibrations = _merge_calibrations(families, calibrations)
     _validate_chains(families)
+    not_popups = _not_popups(document.get('not_popups'), corpus_root)
 
     return PopupCorpus(
         version=version,
@@ -295,6 +318,7 @@ def load_popup_corpus(path: str | Path, *, root: str | Path | None = None) -> Po
         families=families,
         calibrations=calibrations,
         note=note,
+        not_popups=not_popups,
     )
 
 
@@ -1048,6 +1072,37 @@ def _family(value: object, root: Path, index: int, order: tuple[CloseKind, ...])
         fixture=fixture,
         notes=_optional_text(mapping.get('notes'), f'{where}.notes'),
     )
+
+
+def _not_popups(value: object, root: Path) -> tuple[NotPopupFrame, ...]:
+    """Read the reviewed negative frames that pin a page card against POPUP."""
+    if value is None:
+        return ()
+    rows = _sequence(value, 'not_popups')
+    samples: list[NotPopupFrame] = []
+    seen: set[str] = set()
+    for index, row in enumerate(rows):
+        where = f'not_popups[{index}]'
+        mapping = _mapping(row, where)
+        _reject_unknown(mapping, {'name', 'why', 'observed_at', 'fixture'}, where)
+        name = _text(mapping.get('name'), f'{where}.name')
+        if _FAMILY_PATTERN.fullmatch(name) is None:
+            raise PopupSpecError(f'{where}.name must be snake_case, got {name!r}')
+        if name in seen:
+            raise PopupSpecError(f'duplicate not_popups sample: {name!r}')
+        seen.add(name)
+        fixture = _optional_fixture(mapping.get('fixture'), f'{where}.fixture', root)
+        if fixture is None:
+            raise PopupSpecError(f'{where}.fixture is required')
+        samples.append(
+            NotPopupFrame(
+                name=name,
+                why=_text(mapping.get('why'), f'{where}.why'),
+                observed_at=_observed_at(mapping.get('observed_at'), f'{where}.observed_at'),
+                fixture=fixture,
+            ),
+        )
+    return tuple(samples)
 
 
 def _close(value: object, where: str, root: Path, order: tuple[CloseKind, ...]) -> tuple[CloseAttempt, ...]:

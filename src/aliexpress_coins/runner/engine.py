@@ -3272,6 +3272,52 @@ def _reset_to_known_good(
             frame = result.snapshot
             history.extend(result.history)
             navigations.extend(route.value for route in result.navigations)
+            if (
+                returned
+                and frame is not None
+                and not is_known_good_coins_page(frame)
+                and not result.reentered
+                and classify_surface(frame) in KNOWN_GOOD_SURFACES
+            ):
+                # The return route accepts a coin-page-shaped frame without
+                # firing the shortcut, because its identity is structural. When
+                # the state is still unsettled (the 2026-12-04 restyled card was
+                # read as a POPUP), asking it to dismiss that "popup" is how an
+                # ambiguous start-of-run frame became a fatal popup_unclosable.
+                # Re-enter the known-good page for real and re-read instead. A
+                # genuine overlay survives this, reaches the dismissal below and
+                # is still fatal when it is proven unclosable.
+                try:
+                    reentry = return_to_coins_page(
+                        controller,
+                        context.capture,
+                        context.corpus,
+                        context.navigate,
+                        snapshot=frame,
+                        templates=context.templates,
+                        route=SurfaceRoute.SHORTCUT,
+                        attempts=RESET_ATTEMPTS,
+                        force_reentry=True,
+                        settle=context.config.settle_seconds,
+                        clock=context.clock,
+                        sleep=context.sleep,
+                        logger=log,
+                        on_dismiss=on_dismiss,
+                    )
+                except RunAborted, RunInterrupted, AppLoggedOut:
+                    raise
+                except Exception as exc:
+                    if _is_abort_run_failure(exc):
+                        raise
+                    error = f'{type(exc).__name__}: {exc}'
+                else:
+                    returned = reentry.returned
+                    returned_attempts += reentry.attempts
+                    error = reentry.error
+                    frame = reentry.snapshot
+                    history.extend(reentry.history)
+                    navigations.extend(route.value for route in reentry.navigations)
+
             if returned and frame is not None and not is_known_good_coins_page(frame):
 
                 def dismiss_popup(_snapshot: Snapshot) -> None:
