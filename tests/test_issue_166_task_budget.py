@@ -343,8 +343,8 @@ def test_the_shipped_catalogue_derives_more_than_the_old_twelve() -> None:
     assert config.max_tasks is None
     assert budget.derived is True
     assert budget.need == sum(spec.max_per_run * config.max_task_attempts for spec in SHIPPED.allowed)
-    assert budget.need == 42
-    assert budget.limit == 42
+    assert budget.need == 46
+    assert budget.limit == 46
     assert budget.ceiling == MAX_TASK_DISPATCHES
     assert budget.limit < MAX_TASK_DISPATCHES
 

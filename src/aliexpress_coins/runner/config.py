@@ -84,7 +84,7 @@ DEFAULT_MAX_TASKS: int | None = None
 """The default task cap: ``None`` derives it from the catalogue (issue #166).
 
 The task budget used to be a fixed twelve dispatches. That number was smaller
-than a legitimate day: the shipped catalogue allows twenty-one completions
+than a legitimate day: the shipped catalogue allows twenty-three completions
 across allowed families, and retries can push the safe worst case to
 ``max_per_run * max_task_attempts`` per family. A run therefore derives its cap
 from the catalogue unless the operator sets ``AECOINS_MAX_TASKS_PER_RUN``.
@@ -96,7 +96,7 @@ MAX_TASK_DISPATCHES = 64
 The derived need is normally well below this. An allowed row's ``max_per_run``
 and the retry headroom bound an ordinary night, but a catalogue edited with an
 absurd limit must not let one run dispatch forever. Sixty-four is above the
-shipped catalogue's derived need (42: twenty-one completions times two
+shipped catalogue's derived need (46: twenty-three completions times two
 attempts) with room for new families, while still bounding a broken spec. An
 explicit ``AECOINS_MAX_TASKS_PER_RUN`` larger than this is clamped and warned
 about at startup; an explicitly smaller value is honoured so an operator can

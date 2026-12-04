@@ -285,6 +285,9 @@ def test_a_disagreeing_read_spends_a_pass_then_agreement_completes(
             continue
         for _ in range(spec.max_per_run):
             context.state.record(spec.key)
+    # Leave exactly one of the three measured Super-discount rounds for this run.
+    for _ in range(CATALOGUE.allowed_by_key('super_discounts').max_per_run - 1):
+        context.state.record('super_discounts')
     dispatched: list[str] = []
 
     def dispatch(_context: RunContext, _controller: Controller, entry: RosterEntry) -> EngineResult:
@@ -299,6 +302,7 @@ def test_a_disagreeing_read_spends_a_pass_then_agreement_completes(
     assert dispatched == ['super_discounts']
     assert report.status is RunStatus.COMPLETED
     assert report.passes == 1
+    assert context.state.count('super_discounts') == CATALOGUE.allowed_by_key('super_discounts').max_per_run
     assert context.state.snapshot().completed_night is True
     rotation = cast(dict[str, Any], cast(dict[str, Any], report.roster)['rotation'])
     assert rotation['confirmed'] is True
@@ -364,6 +368,9 @@ def test_a_pass_plans_the_union_of_two_rotations(
     )
     context.observer = cast(Any, scripted)
     _seed_other_families(context, seen={'coins_quiz', 'super_discounts'})
+    # Leave exactly one of the three measured Super-discount rounds for this run.
+    for _ in range(CATALOGUE.allowed_by_key('super_discounts').max_per_run - 1):
+        context.state.record('super_discounts')
     dispatched: list[str] = []
 
     def dispatch(_context: RunContext, _controller: Controller, entry: RosterEntry) -> EngineResult:
@@ -379,7 +386,7 @@ def test_a_pass_plans_the_union_of_two_rotations(
     # but was still in the union, so it is dispatched instead of vanishing.
     assert dispatched == ['coins_quiz', 'super_discounts']
     assert report.status is RunStatus.COMPLETED
-    assert context.state.count('super_discounts') == 1
+    assert context.state.count('super_discounts') == CATALOGUE.allowed_by_key('super_discounts').max_per_run
     rotation = cast(dict[str, Any], cast(dict[str, Any], report.roster)['rotation'])
     assert rotation['confirmed'] is True
     assert rotation['samples'] >= 2

@@ -1020,6 +1020,15 @@ class Roster:
     scroll_limit_reached: bool = False
     scroll_surface_lost: bool = False
     scroll_surface_unconfirmed: bool = False
+    scroll_start_unconfirmed: bool = False
+    """Whether the downward scan never proved it started at the list's top.
+
+    A sheet left scrolled by an earlier read or a row search can open at any
+    position. Reading downward from there silently omits the rows above the
+    first frame, so the read is not a full enumeration (#221). This is separate
+    from ``scroll_surface_unconfirmed``: the surface can be open and still not
+    be at its top.
+    """
     unreadable_count: int = 0
     card_structure_failures: int = 0
     card_structure_titles: tuple[str, ...] = ()
@@ -1276,6 +1285,7 @@ class Roster:
             and not self.scroll_limit_reached
             and not self.scroll_surface_lost
             and not self.scroll_surface_unconfirmed
+            and not self.scroll_start_unconfirmed
             and not self.day_refresh_blocked
             and not self.blocking_split_failures
         )
@@ -1295,6 +1305,7 @@ class Roster:
             or self.scroll_limit_reached
             or self.scroll_surface_lost
             or self.scroll_surface_unconfirmed
+            or self.scroll_start_unconfirmed
             or not self.rotation_confirmed
             or bool(self.unread_families)
             or self.inline_summary
@@ -1367,6 +1378,11 @@ class Roster:
             problems.append('the boost surface was left during scrolling; the row set is incomplete')
         if self.scroll_surface_unconfirmed:
             problems.append('the Coins boost list did not prove it was open before its rows were read')
+        if self.scroll_start_unconfirmed:
+            problems.append(
+                'the Coins boost list did not prove it was at the top before the downward read; '
+                'rows above the scan may be unread'
+            )
         if not self.rotation_confirmed:
             problems.append(
                 'the Coins boost sheet never confirmed a stable, fully readable union; '
@@ -1424,6 +1440,7 @@ class Roster:
             'scroll_limit_reached': self.scroll_limit_reached,
             'scroll_surface_lost': self.scroll_surface_lost,
             'scroll_surface_unconfirmed': self.scroll_surface_unconfirmed,
+            'scroll_start_unconfirmed': self.scroll_start_unconfirmed,
             'unreadable_count': self.unreadable_count,
             'card_structure_failures': self.card_structure_failures,
             'card_structure_titles': list(self.card_structure_titles),
@@ -1674,6 +1691,7 @@ class RosterObservation:
                 'scroll_limit_reached': self.roster.scroll_limit_reached,
                 'scroll_surface_lost': self.roster.scroll_surface_lost,
                 'scroll_surface_unconfirmed': self.roster.scroll_surface_unconfirmed,
+                'scroll_start_unconfirmed': self.roster.scroll_start_unconfirmed,
                 'unreadable_count': self.roster.unreadable_count,
                 'incomplete': self.roster.incomplete,
                 'warning': self.roster.warning,
@@ -2146,6 +2164,7 @@ def _log_observation(
             'scroll_limit_reached': roster.scroll_limit_reached,
             'scroll_surface_lost': roster.scroll_surface_lost,
             'scroll_surface_unconfirmed': roster.scroll_surface_unconfirmed,
+            'scroll_start_unconfirmed': roster.scroll_start_unconfirmed,
             'unreadable_count': roster.unreadable_count,
             'incomplete': roster.incomplete,
             'warning': roster.warning,
@@ -2956,9 +2975,12 @@ def collect_roster(
     next action sees the same first screenful it would without scrolling.
 
     ``start_at_top`` makes the read prove its starting point. An already-open
-    sheet can be wherever an earlier read left it; reading from the bottom
-    returned one row and let the night be called complete (#137). Upward swipes
-    return it to the top before the downward scan, and the same bound applies.
+    sheet can be wherever an earlier read or a row search left it; reading from
+    that position returns only the rows below it and silently omits every row
+    above (#137, #221). Upward swipes return it to the top before the downward
+    scan, and the same bound applies. Both production callers pass ``True``;
+    a read that cannot prove its top is reported as ``scroll_start_unconfirmed``
+    and is never a complete enumeration.
 
     The action counters are aggregated across every read frame. A ``GO`` that
     never became a row in any frame therefore stays an unassigned action, which
@@ -2993,6 +3015,11 @@ def collect_roster(
         # sheet whose rows have not rendered; the caller can route-retry.
         return replace(first, scroll_surface_unconfirmed=True)
 
+    attempts = 0
+    limit_reached = False
+    surface_lost = False
+    surface_unconfirmed = False
+
     frame = initial
     if start_at_top:
         frame, _, top_confirmed = _roster_to_top(
@@ -3008,9 +3035,10 @@ def collect_roster(
             # on a page whose rows are no longer the boost roster.
             return replace(first, scroll_surface_lost=True)
         if not top_confirmed:
-            # The restore spent its whole budget without proving the top. A
-            # mid-list frame is not the start of the roster.
-            return replace(first, scroll_surface_unconfirmed=True)
+            # A mid-list frame is not the start of the roster. Reading downward
+            # from here silently omits every row above it, so the union is not
+            # a full enumeration and the rows above stay unread (#221).
+            return replace(first, scroll_start_unconfirmed=True)
         first = enumerate_roster(
             frame,
             catalogue,
@@ -3022,10 +3050,6 @@ def collect_roster(
     rosters = [first]
     scrolls: list[SwipeRecord] = []
     revealing_scrolls = 0
-    attempts = 0
-    limit_reached = False
-    surface_lost = False
-    surface_unconfirmed = False
 
     for _ in range(max_scrolls):
         attempts += 1
@@ -3486,6 +3510,12 @@ def discover_roster(
                 action_labels=action_labels,
                 settle=settle,
                 sleep=sleep,
+                # A sheet can open at the app's remembered scroll position even
+                # after a fresh ``Earn more`` tap. Reading downward from there
+                # omits every row above the first frame, which is how a live
+                # read saw the lower rows but neither top row (#221). Proving
+                # the top is part of a full enumeration, not a bound.
+                start_at_top=True,
             )
             if scroll
             else enumerate_roster(
