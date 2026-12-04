@@ -1,6 +1,6 @@
 # Screen-state fixtures
 
-Nineteen recorded frames from the reference tablet, used by the screen-state classifier tests
+Twenty recorded frames from the reference tablet, used by the screen-state classifier tests
 (`tests/test_perception_state.py`) and the #84 discovery/sign-in tests. They are **full 1200×2000
 frames**, exactly the shape `AdbSnapshotter.capture()`
 returns: the status-bar clock and the Android taskbar glyphs are retained. The classifier
@@ -29,6 +29,7 @@ reviewed the same way.
 | `surprise_grid.png` | full `Browse surprise items` page | product images and prices only; no account data |
 | `popup_over_page.png` | full promo modal (`Extra Coupon unlocked`) over the home feed | search bar and notification badge/bell masked |
 | `ambiguous_feed.png` | full home feed with no modelled coins/collection marker | search bar and notification badge/bell masked; the lower `Bundle deals` feed section is not a top product-collection header |
+| `home_feed_nav_buy_20261204.png` | full home feed from run `20261204T132528Z` (`frame-009.jpg`), whose bottom navigation carries the centre `BUY` tab that caused the #217 abort; the same frame is the captured evidence for the navigation-band exclusion | operator search text inside the field and the notification bell/badge masked with white rectangles; status bar, `Home · Shop · BUY · Cart · Account` row and taskbar retained. Full 1200×2000, quantised to 256 colours to stay under the 550 KB fixture budget; OCR still reads all five nav labels. Its `.json` sidecar carries the measured OCR polygons from the masked frame |
 | `boost_daily_checkin.png` | full `Coins boost` page from the failed 2026-11-23 nightly run, first row `Daily check-in` (#84) | balance chip and hero, coin-credit chip, notification badge and status-bar clock masked; `Coins boost` and all task rows remain |
 | `coins_merged_card.png` | full coin page from the same run, where the daily card and the first task row share one OCR band (#84) | coin balance, worth, coin-credit and credits-to-use amounts, notification badge and status-bar clock masked; `Daily coins`, `Earn more`, `Collect` and `Daily check-in` remain |
 | `coins_search_row.png` | full coin page from the issue #107 occurrence on 2026-11-24 (run `20261124T042511Z`): the daily card absorbs `Search for what you love` and its `0/2` badge, and the mini-app strip abuts `View Super discounts` | coin balance, worth, coin-credit and credits-to-use amounts and status-bar clock masked; `Daily coins`, the streak chips, `Search for what you love`, `Place an order on this page`, `View Super discounts` and the `Merge Boss` / `Play & Earn` / `Prize Land` strip remain |

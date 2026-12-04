@@ -490,6 +490,46 @@ Its night was still `incomplete_roster` only because `daily_checkin`, `learn_to_
   destination page marker, the full countdown-to-check transition and whether the row repeats are
   ❓; do not infer them from the tiles below the row.
 
+### 5b.1 The dangerous-control scan is scoped by place, not spelling ✅ (#217)
+
+The safety guard scans **every captured frame while a task is running**. A
+`dangerous_control` match is one caption-sized OCR line whose whole normalised text is a
+buy/checkout/cart/redeem action from `DANGEROUS_WORDS`, optionally followed by a bounded price or
+count (`Buy now C$12.99`, `Add to cart (2)`); a wrapped two-line caption is recovered from its row,
+while the same vocabulary inside a sentence stays copy. The scan does not require exact equality to
+the spelling alone: the whole line must start with an action caption and the remainder must be a
+price/count, so a suffixed or wrapped real button is still a match.
+
+The app draws a **fixed bottom navigation** (`Home · Shop · BUY · Cart · Account`) on the home feed
+and other app pages. Its centre `BUY` pill is chrome on every page, not a control on the task
+surface, so the guard excludes the navigation band from the scan. The band is derived from the frame
+itself, never a stored pixel row: nav-like labels below `0.80` of the frame height are clustered by
+baseline using the median candidate label height, after rejecting labels much taller than that
+median, and the bottom-most cluster must contain at least three distinct tab labels from that set,
+span at least half the frame width, and be no taller than `0.06` of the frame height. The band is
+that row extended by half its height on each side, so a stray `Home` or `Shop` in the content above
+neither disables the band nor widens it. A control whose centre falls inside the band is excluded; a
+frame that only shows the word `BUY`, or too few tab labels to prove a navigation row, keeps it
+live. This is a place rule, not `if setting > 0` gating and not "ignore `BUY` everywhere": a
+content-area `Buy Now`, `Buy now C$12.99`, wrapped `Place` / `Order`, or `Add to cart` on an
+unrecognised page still aborts. On a recognised product detail page the existing withhold-and-retreat
+behaviour is unchanged, and the product-photograph imagery exemption (#139) is untouched.
+
+An abort is self-evidencing. Its detail quotes the matched span, its vertical centre in pixels and
+as a fraction of the frame, and whether it was inside or outside the derived navigation band (or
+that no band was detected), so an operator can tell chrome from a content control without opening
+the frames.
+
+Evidence: run `20261204T132528Z` aborted at 651.7 s of a 1200 s budget after claiming +17 coins,
+because the home feed's nav `BUY` tab was read as a purchase control while `Browse recently viewed
+items` ran ✅ (the recognised product-page retreats in the same run worked ✅). The abort frame is
+committed as `tests/data/states/home_feed_nav_buy_20261204.png` with its measured OCR sidecar
+(`.json`); the operator search text and notification badge are masked and the frame is full
+1200×2000, with the status bar and navigation bar retained. `tests/test_issue_217_nav_buy.py` proves
+the nav tab no longer aborts, a content-area `Buy Now` on the same frame still does, the detail
+names the span/position/band, and the band scales to a second geometry. Live device re-confirmation
+was **not** taken for #217 (the nightly container was stopped and no run/tap was issued) ⬜.
+
 ### 5c. Daily reset boundary ✅
 
 The daily task reset is **00:00 device-local** ✅, bracketed by three `--dry-run` passes on the
