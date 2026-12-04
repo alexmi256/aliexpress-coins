@@ -233,6 +233,8 @@ class RunReport:
         self.recoveries: list[RecoveryRecord] = []
         self.tasks: list[TaskRecord] = []
         self.skipped: list[SkippedRecord] = []
+        self.unrecognised_tasks: list[dict[str, Any]] = []
+        self._unrecognised_keys: set[str] = set()
         self._skip_keys: set[tuple[str, str]] = set()
 
     @classmethod
@@ -520,6 +522,33 @@ class RunReport:
         )
         return True
 
+    def unrecognised_recorded(self, identity: str) -> bool:
+        """Whether this unknown-family identity already has an event and crop."""
+        return identity in self._unrecognised_keys
+
+    def record_unrecognised_task(self, task: dict[str, Any], *, identity: str | None = None) -> bool:
+        """Remember one unknown-family event once per run.
+
+        The dedupe key is the reconstructed label plus its fragments, so the
+        same card seen in every rotation sample produces one event and one
+        crop. A later sample that reconstructs more of the label is a distinct
+        record rather than silently replacing the first evidence.
+        """
+        label = str(task.get('label') or '')
+        fragments = task.get('label_fragments')
+        fragment_text = ' | '.join(str(item) for item in fragments) if isinstance(fragments, list) else ''
+        key = identity or f'{normalize(label)}::{normalize(fragment_text)}'
+        if key in self._unrecognised_keys:
+            return False
+        self._unrecognised_keys.add(key)
+        self.unrecognised_tasks.append(dict(task))
+        return True
+
+    @property
+    def unknown_families(self) -> tuple[str, ...]:
+        """The reconstructed labels of every unknown family this run saw."""
+        return tuple(dict.fromkeys(str(task.get('label') or '') for task in self.unrecognised_tasks))
+
     def finish(
         self,
         status: RunStatus,
@@ -581,6 +610,8 @@ class RunReport:
             'error': self.error,
             'tasks': [task.as_dict() for task in self.tasks],
             'skipped': [skip.as_dict() for skip in self.skipped],
+            'unrecognised_tasks': list(self.unrecognised_tasks),
+            'unknown_families': list(self.unknown_families),
         }
 
     def write(self) -> Path:
@@ -626,6 +657,8 @@ class RunReport:
             f'- **Recovery:** {_recovery_summary(self.recoveries)}',
             f'- **Safety:** {_safety_summary(self.safety)}',
         ]
+        if self.unrecognised_tasks:
+            lines.append(f'- **Unrecognised tasks:** {"; ".join(self.unknown_families)}')
         if self.balance_note:
             lines.append(f'- **Balance note:** {self.balance_note}')
         if self.detail:
@@ -701,6 +734,24 @@ class RunReport:
                     f'| {_cell(str(recording.get("task", "")))} | {recording.get("attempt", "")} | '
                     f'{_cell(str(recording.get("failure_code") or ""))} | {len(frames)} | '
                     f'{_cell(str(recording.get("directory", "")))} |',
+                )
+        if self.unrecognised_tasks:
+            lines.extend(
+                (
+                    '',
+                    '## Unrecognised tasks',
+                    '',
+                    '| label | fragments | subtitle | action | badge | card crop |',
+                    '|---|---|---|---|---|---|',
+                ),
+            )
+            for unknown in self.unrecognised_tasks:
+                fragments = unknown.get('label_fragments')
+                fragment_text = ' / '.join(str(item) for item in fragments) if isinstance(fragments, list) else ''
+                lines.append(
+                    f'| {_cell(str(unknown.get("label", "")))} | {_cell(fragment_text)} | '
+                    f'{_cell(str(unknown.get("subtitle") or ""))} | {_cell(str(unknown.get("action") or ""))} | '
+                    f'{_cell(str(unknown.get("badge") or ""))} | {_cell(str(unknown.get("crop") or "not saved"))} |',
                 )
         lines.extend(('', '## Skipped', ''))
         if self.skipped:

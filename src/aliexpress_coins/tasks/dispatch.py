@@ -37,7 +37,7 @@ from aliexpress_coins.tasks.catalogue import (
     TaskCatalogue,
     TaskDecision,
 )
-from aliexpress_coins.tasks.discovery import RosterEntry
+from aliexpress_coins.tasks.discovery import RosterEntry, infer_timed_task
 from aliexpress_coins.tasks.errors import TaskError
 
 __all__ = [
@@ -135,6 +135,14 @@ class DispatchGate:
         or mutated between enumeration and dispatch.
         """
         decision = self.catalogue.decide(entry.title, subtitle=entry.subtitle, context=entry.policy_context)
+        if decision.denied and decision.rule is None:
+            # The duration heuristic is the one inferred allow. It is applied
+            # only to a default deny, so an explicit spending/cart/currency/
+            # social rule still outranks it and a later catalogue edit cannot
+            # silently turn a refused card into a timed visit.
+            inferred = infer_timed_task(entry)
+            if inferred is not None:
+                decision = inferred
         self._sequence += 1
         if decision.decision is not DecisionKind.ALLOW or decision.spec is None:
             refusal = PolicyRefusal.from_decision(decision, surface=self.surface)

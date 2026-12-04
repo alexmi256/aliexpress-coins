@@ -55,6 +55,49 @@ from aliexpress_coins.tasks.errors import TaskCatalogueError
 DEFAULT_DENY_REASON = 'unrecognised'
 """The reason recorded for a label that matches no row in the catalogue."""
 
+TIMED_VISIT_KEY = 'timed_visit'
+"""The key of a timed visit inferred from a duration in an unknown card's copy."""
+
+TIMED_VISIT_MARGIN_SECONDS = 5.0
+"""The measured margin added to the duration a card states.
+
+The executor polls the right-edge chip, so this is a bound rather than a fixed
+sleep. It is deliberately larger than the stated duration: the chip starts
+during page load and can clear late (#220).
+"""
+
+_DURATION_PATTERN = re.compile(
+    r'\b(?P<seconds>\d{1,4})\s*(?:s|secs?|seconds?)\b',
+    re.IGNORECASE,
+)
+"""The duration forms a card may state: ``15s``, ``20 sec``, ``30 seconds``."""
+
+_TIMED_VISIT_DENY_WORDS = frozenset(
+    {
+        'buy',
+        'cart',
+        'carts',
+        'checkout',
+        'order',
+        'orders',
+        'purchase',
+        'purchases',
+        'redeem',
+        'redeems',
+        'share',
+        'shares',
+        'invite',
+        'invites',
+        'spend',
+        'spending',
+    },
+)
+"""Purchase/cart/order/redeem/share wording that always outranks the heuristic.
+
+The catalogue's deny rules run first; this second guard is what keeps a word the
+deny list does not spell (``redeem``) from being turned into a timed visit.
+"""
+
 _AUTHORIZATION_SEAL = object()
 """The private marker that proves a token came from the dispatch gate.
 
@@ -263,6 +306,8 @@ class TaskDecision:
     matched_pattern: str | None = None
     matched_field: str | None = None
     contaminated: tuple[ContaminatedMatch, ...] = ()
+    inferred: bool = False
+    """Whether the allow came from the duration heuristic rather than the catalogue."""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, 'contaminated', tuple(self.contaminated))
@@ -303,6 +348,8 @@ class TaskDecision:
         }
         if self.contaminated:
             record['contaminated'] = [match.as_dict() for match in self.contaminated]
+        if self.inferred:
+            record['inferred'] = True
         return record
 
 
@@ -472,6 +519,27 @@ class TaskCatalogue:
                         contaminated=tuple(contaminated),
                     )
 
+        # The duration heuristic is deliberately last: every deny rule and every
+        # measured allow row has already had its chance, so it can only turn an
+        # otherwise-unrecognised card into a timed visit (#220). It reads only
+        # text this row's own OCR elements attest to, exactly like an allow rule.
+        attested_fields = dict(fields)
+        timed = infer_timed_visit(attested_fields.get('title') or '', attested_fields.get('subtitle'))
+        if timed is not None:
+            spec, matched, field = timed
+            return TaskDecision(
+                title=title,
+                subtitle=subtitle,
+                decision=DecisionKind.ALLOW,
+                rule=spec.key,
+                reason=None,
+                spec=spec,
+                matched_pattern=matched,
+                matched_field=field,
+                contaminated=tuple(contaminated),
+                inferred=True,
+            )
+
         return TaskDecision(
             title=title,
             subtitle=subtitle,
@@ -480,6 +548,78 @@ class TaskCatalogue:
             reason=self.default_deny_reason,
             contaminated=tuple(contaminated),
         )
+
+
+def find_task_duration(*texts: str | None) -> int | None:
+    """Return the first duration a card states, in seconds.
+
+    ``15s``, ``20 sec`` and ``30 seconds`` are the measured forms. The match is
+    whole-word anchored, so ``1st`` and a progress fraction are not durations.
+    """
+    match = _first_duration_match(*texts)
+    return None if match is None else int(match.group('seconds'))
+
+
+def infer_timed_visit(
+    title: str,
+    subtitle: str | None = None,
+) -> tuple[AllowedTaskSpec, str, str] | None:
+    """Build a timed-visit spec for an otherwise-unrecognised card.
+
+    Returns ``(spec, matched_span, field)`` or ``None``. The deny rules are
+    applied by :meth:`TaskCatalogue.decide` before this helper is called; the
+    extra guard here keeps purchase/cart/order/redeem/share wording refused even
+    when the deny list does not spell that word, such as ``redeem``.
+    """
+    match = _first_duration_match(title, subtitle)
+    if match is None:
+        return None
+    if _has_timed_visit_deny_word(title, subtitle):
+        return None
+    seconds = int(match.group('seconds'))
+    if seconds <= 0:
+        return None
+    field = 'title' if match.group(0) in title else 'subtitle'
+    label = title.strip()
+    if not label or not _normalise(label):
+        return None
+    spec = AllowedTaskSpec(
+        key=timed_visit_key(label),
+        label_patterns=(label,),
+        category=TaskCategory.BROWSE_WAIT,
+        wait_seconds=float(seconds) + TIMED_VISIT_MARGIN_SECONDS,
+        repeatable=False,
+        max_per_run=1,
+        notes=(
+            f'inferred timed visit: the card states {seconds}s; the executor polls the chip '
+            f'for up to {seconds + TIMED_VISIT_MARGIN_SECONDS:g}s and verifies by evidence'
+        ),
+    )
+    return spec, match.group(0), field
+
+
+def timed_visit_key(title: str) -> str:
+    """A stable ASCII per-label key so two timed cards do not share one limit."""
+    folded = unicodedata.normalize('NFKD', title).encode('ascii', 'ignore').decode('ascii').casefold()
+    slug = '_'.join(re.findall(r'[a-z0-9]+', folded)) or 'card'
+    return f'{TIMED_VISIT_KEY}_{slug}'
+
+
+def _first_duration_match(*texts: str | None) -> re.Match[str] | None:
+    for text in texts:
+        if text is None:
+            continue
+        match = _DURATION_PATTERN.search(text)
+        if match is not None:
+            return match
+    return None
+
+
+def _has_timed_visit_deny_word(title: str, subtitle: str | None) -> bool:
+    words = set(_normalise(title).split())
+    if subtitle is not None:
+        words.update(_normalise(subtitle).split())
+    return bool(words & _TIMED_VISIT_DENY_WORDS)
 
 
 def load_task_catalogue(path: str | Path) -> TaskCatalogue:

@@ -30,6 +30,16 @@
 # makes a row dispatchable on its own, so copy that would be ambiguous as a
 # title stays out of `label_patterns`.
 #
+# Unknown cards are not guessed into this file. Discovery reconstructs a wrapped
+# label from its card geometry, then a card whose own text states a duration
+# (`15s`, `20 sec`, `30 seconds`) is run once as an inferred `browse_wait` with
+# the stated duration plus a 5 s poll margin. That inference is applied only
+# after every deny rule and allow pattern misses; purchase/cart/order/redeem/
+# share wording keeps the denial. A row still unrecognised is denied, captured
+# as an `unrecognised_task` event with a card crop, and named in `summary.md`.
+# When such a family recurs, add an allowed entry here with its measured
+# contract so the next sighting is dispatched from the catalogue, not inferred.
+#
 # The allowed groups from issue #21 are: streak Collect, boost daily check-in,
 # quiz, sponsored items, surprise items, check-in to win credits, and
 # shortcut/widget/notification. The streak `Collect` control is deliberately not
