@@ -32,7 +32,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from aliexpress_coins.control.controller import Controller
+from aliexpress_coins.control.controller import Controller, TapRecord
 from aliexpress_coins.control.popups import PopupCorpus, load_popup_corpus
 from aliexpress_coins.perception.geometry import DeviceGeometry
 from aliexpress_coins.perception.ocr import RapidOcrEngine
@@ -40,9 +40,11 @@ from aliexpress_coins.perception.snapshot import Snapshot
 from aliexpress_coins.runner import engine
 from aliexpress_coins.runner.engine import EngineResult, RunContext
 from aliexpress_coins.runner.state import DailyStateStore
+from aliexpress_coins.tasks import discovery as discovery_module
 from aliexpress_coins.tasks.browse import BrowseOutcome, BrowseResult, ChipStatus, run_browse_task
 from aliexpress_coins.tasks.catalogue import TaskCatalogue, TaskCategory, load_task_catalogue
 from aliexpress_coins.tasks.discovery import (
+    BoostList,
     DiscoveryRoute,
     Roster,
     RosterEntry,
@@ -334,6 +336,65 @@ def test_the_two_live_sheet_frames_show_the_rows_a_scrolled_start_misses() -> No
     assert search.category is TaskCategory.BROWSE
     assert search.dispatchable
     assert DispatchGate(CATALOGUE).authorize(search).authorized
+
+
+def test_a_tapped_sheet_reopening_at_a_remembered_scroll_still_restores_the_top(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ocr = RapidOcrEngine()
+    top = _load(LIVE_TOP, ocr)
+    scrolled = _load(LIVE_SCROLLED, ocr)
+    device, controller = _discovery_device(scrolled)
+    opened = BoostList(
+        snapshot=scrolled,
+        route=DiscoveryRoute.BOOST,
+        detail='test: Earn more reopened the sheet at its remembered scroll position',
+        tap=TapRecord(
+            index=1,
+            label='Earn more',
+            reason='test',
+            requested=(1000, 900),
+            clamped=(1000, 900),
+            jitter=(0, 0),
+            point=(1000, 900),
+            suppressed=False,
+        ),
+    )
+    monkeypatch.setattr(discovery_module, 'open_boost_list', lambda *args, **kwargs: opened)
+    navigations: list[SurfaceRoute] = []
+
+    full = discover_roster(
+        controller,
+        _DiscoveryCapture((scrolled, top, top, scrolled, scrolled, top, top)),
+        CORPUS,
+        CATALOGUE,
+        navigate=lambda route: navigations.append(route),
+        scroll=True,
+    )
+
+    assert navigations == [SurfaceRoute.SHORTCUT]
+    assert device.swipes
+    assert full.scroll_start_unconfirmed is False
+    assert 'Search for what you love' in full.titles
+    assert 'Browse this page for 15s to earn' in full.titles
+
+
+def test_a_bottom_edge_title_only_search_row_is_reported_unread() -> None:
+    frame = _snapshot(
+        _box('Earn more coins', 100, 100, 500, 150),
+        _box('Place an order on this page', 100, 500, 700, 540),
+        _box('GO', 980, 520, 1040, 560),
+        _box('Search for what you love', 100, 1880, 700, 1920),
+    )
+
+    roster = enumerate_roster(frame, CATALOGUE, route=DiscoveryRoute.BOOST)
+
+    assert 'Search for what you love' not in roster.titles
+    assert roster.card_structure_titles == ('Search for what you love',)
+    assert roster.enumeration_complete is False
+    assert roster.incomplete is True
+    assert roster.warning is not None
+    assert "'Search for what you love' had no readable card structure" in roster.warning
 
 
 def test_a_read_that_cannot_prove_its_top_is_not_a_complete_enumeration() -> None:

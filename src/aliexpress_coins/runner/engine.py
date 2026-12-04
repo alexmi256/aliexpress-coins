@@ -3066,6 +3066,7 @@ def _recheck_acted_row(
             route=opened.route,
             settle=context.config.settle_seconds,
             sleep=context.sleep,
+            start_at_top=True,
         )
         fresh = next((candidate for candidate in fresh_roster.entries if candidate.key == key), None)
         if fresh is None and fresh_roster.incomplete:

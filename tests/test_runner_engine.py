@@ -1101,9 +1101,17 @@ def test_an_acted_recheck_scrolls_for_a_key_below_the_fold(
         'open_boost_list',
         lambda *args, **kwargs: BoostList(snapshot=top, route=DiscoveryRoute.BOOST, detail='test'),
     )
+    seen: dict[str, Any] = {}
+
+    def collect(*args: Any, **kwargs: Any) -> Any:
+        seen.update(kwargs)
+        return collect_roster(*args, **kwargs)
+
+    monkeypatch.setattr(engine, 'collect_roster', collect)
 
     readable, fresh = engine._recheck_acted_row(context, cast(Controller, context.controller), entry)
 
+    assert seen['start_at_top'] is True
     assert readable is True
     assert fresh is not None
     assert fresh.key == 'coins_shortcut_visit'
@@ -1131,6 +1139,14 @@ def test_an_acted_recheck_does_not_accept_absence_from_a_bound_limited_scroll(
         ),
         image=Image.new('RGB', (1200, 2000), '#e0e0e0'),
     )
+    third = replace(
+        _snapshot(
+            _box('Coins boost', 100, 100, 500, 150),
+            _box('Share coins with friends', 100, 600, 700, 640),
+            _box('GO', 980, 630, 1040, 670),
+        ),
+        image=Image.new('RGB', (1200, 2000), '#c0c0c0'),
+    )
     target = _snapshot(
         _box('Coins boost', 100, 100, 500, 150),
         _box('Visit the page via coins', 100, 600, 700, 640),
@@ -1139,9 +1155,12 @@ def test_an_acted_recheck_does_not_accept_absence_from_a_bound_limited_scroll(
         _box('GO', 980, 630, 1040, 670),
     )
     entry = DispatchGate(catalogue).authorize(enumerate_roster(target, catalogue).entries[0])
+    # The top restore proves itself on the second (unchanged) frame, then the
+    # one permitted downward swipe still reveals a new frame, so the bound is
+    # reached without ever showing the target.
     context = _context(
         tmp_path,
-        capture=_Capture(second, second),
+        capture=_Capture(second, second, third),
         catalogue=catalogue,
         corpus=corpus,
         scroll_rosters=True,

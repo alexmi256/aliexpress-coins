@@ -2978,7 +2978,7 @@ def collect_roster(
     sheet can be wherever an earlier read or a row search left it; reading from
     that position returns only the rows below it and silently omits every row
     above (#137, #221). Upward swipes return it to the top before the downward
-    scan, and the same bound applies. Both production callers pass ``True``;
+    scan, and the same bound applies. Every production caller passes ``True``;
     a read that cannot prove its top is reported as ``scroll_start_unconfirmed``
     and is never a complete enumeration.
 
