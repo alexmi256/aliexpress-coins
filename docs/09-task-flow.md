@@ -475,23 +475,34 @@ re-entry; it is not a single dwell.
 
 Each round opens the landing, focuses the field, types a benign query, submits it, and counts the
 round only when the results surface shows the query and a product price; landing alone is never a
-search (`tasks/search.py:1-35`, `387-1081`). The row badge is the counter: `0/2 → 1/2`, and the row
+search (`tasks/search.py:1-31`, `392-1126`). The row badge is the counter: `0/2 → 1/2`, and the row
 is gone at `2/2`.
+
+The badge is read before the round when it is available. A row that disappears **after our search**
+from a trusted populated boost list is completion (`row_gone`), even when the entry counter was
+unreadable or the last readable counter was not yet at `N/N`: the subject of a progress comparison
+no longer exists, so there is nothing to compare. A row that disappears **before this visit acted**
+is the withdrawn/stale-roster case (`row_vanished`) and is never booked as completion (#181/#199).
+If the row is absent but the frame does not prove a populated sheet, the result is the named surface
+failure `no_observation`, not `progress_unchanged`. A missing counter is never rendered as `?/?`:
+with the row still present it is `counter_unreadable` or `no_change` with the expected value and
+`unreadable` as the observation (#234).
 
 ```mermaid
 stateDiagram-v2
-    state "Daily limit and badge checked (search.py:422-555)" as Idle
-    state "Capture, settle surface, resolve row (search.py:458-540)" as Settle
-    state "Open landing from row GO (search.py:613-631)" as Landing
-    state "Find search field (search.py:696-726)" as Field
-    state "Type query, submit with IME enter (search.py:728-766)" as Submit
-    state "Wait for results surface: query + product price (search.py:752-829)" as Results
-    state "Return via shortcut route (search.py:832-868)" as Return
-    state "Re-open boost list and await badge (search.py:870-896)" as Badge
-    state "Badge advanced: record round (search.py:898-922)" as Advanced
-    state "Completed: 2/2 or final row gone (search.py:924-947, 1000-1062)" as Done
-    state "Skipped: daily_limit / row_vanished / row_complete; no action billed (search.py:425-435, 531-555)" as Skipped
-    state "Failed exits: landing_not_arrived / search_field_not_found / results_not_reached / progress_unchanged / return_failed (search.py:665-726, 800-829, 949-998, 1017-1036)" as Failed
+    state "Daily limit and badge checked (search.py:419-566)" as Idle
+    state "Capture, settle surface, resolve row (search.py:463-547)" as Settle
+    state "Open landing from row GO (search.py:626-644)" as Landing
+    state "Find search field (search.py:709-739)" as Field
+    state "Type query, submit with IME enter (search.py:741-779)" as Submit
+    state "Wait for results surface: query + product price (search.py:765-842)" as Results
+    state "Return via shortcut route (search.py:845-881)" as Return
+    state "Re-open boost list and await badge (search.py:883-909)" as Badge
+    state "Badge advanced: record round (search.py:911-940)" as Advanced
+    state "Row gone after our action: completed / row_gone (search.py:942-969)" as Gone
+    state "Completed: row_gone or a readable N/N badge (search.py:911-940, 1064-1126)" as Done
+    state "Skipped: daily_limit / row_vanished / row_complete; no action billed (search.py:432-442, 538-562)" as Skipped
+    state "Failed exits: landing_not_arrived / search_field_not_found / results_not_reached / progress_unchanged / no_change / counter_unreadable / no_observation / return_failed (search.py:678-739, 813-842, 1006-1063, 1082-1099)" as Failed
     [*] --> Idle
     Idle --> Skipped : daily_limit
     Idle --> Settle : round remains
@@ -507,9 +518,12 @@ stateDiagram-v2
     Return --> Failed : return_failed
     Return --> Badge : coins page proved
     Badge --> Advanced : badge advanced
-    Badge --> Failed : progress_unchanged
+    Badge --> Gone : row absent on a populated sheet
+    Badge --> Failed : progress_unchanged / no_change / counter_unreadable
+    Badge --> Failed : row absent, sheet not provable (no_observation)
     Advanced --> Landing : another round
     Advanced --> Done : badge complete
+    Gone --> Done
     Done --> [*]
     Skipped --> [*] : row still claimable / already accounted for
     Failed --> [*] : task_unverified

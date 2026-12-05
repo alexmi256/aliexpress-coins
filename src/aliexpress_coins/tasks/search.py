@@ -23,7 +23,10 @@ the field's own search control before the round fails honestly.
 The executor never taps a product, price, cart or buy control. It re-enters the
 boost list after each round and reads the badge; a badge that does not advance
 is a failure with expected vs observed (#99), and only a verified round is
-written to the daily state (#100).
+written to the daily state (#100). When the row disappears after our search from
+a populated boost list, that absence is completion (``row_gone``), not an
+unchanged progress comparison; a row that vanished before we acted stays the
+stale-roster/withdrawn case (#181/#199, #234).
 
 The return route is the shared shortcut route. A second BACK from the landing
 would leave the app (docs/07 §1/§5), so every round returns the same way a browse
@@ -63,6 +66,7 @@ from aliexpress_coins.tasks.browse import (
     find_task_row,
     progress_unchanged_detail,
     return_to_coins_page,
+    row_not_found_detail,
 )
 from aliexpress_coins.tasks.catalogue import AllowedTaskSpec, TaskCategory
 from aliexpress_coins.tasks.discovery import BoostList, DiscoveryRoute, RosterEntry, open_boost_list
@@ -224,17 +228,23 @@ class SearchResult:
     """One search-task visit, its round evidence and whether it was recorded.
 
     ``verification`` names the proof: ``progress_advanced`` for a round that moved
-    the badge, ``progress_complete`` for the final round (including the measured
-    case where a complete row disappears), and ``daily_limit``, ``row_complete``
-    or ``row_vanished`` when no work was possible. A non-advancing badge is
-    ``progress_unchanged`` with the expected and observed values; the other
+    the badge, ``progress_complete`` for a readable final badge, ``row_gone`` when
+    the row disappeared from a trusted populated sheet after an action (that
+    absence is completion, not an unchanged progress comparison), and
+    ``daily_limit``, ``row_complete`` or ``row_vanished`` when no work was
+    possible. A non-advancing badge is ``progress_unchanged`` with the expected
+    and observed values; an unreadable counter is never rendered as ``?/?`` but as
+    ``counter_unreadable`` or ``no_change`` with the row evidence. The other
     failures are ``not_settled``, ``task_surface_unavailable``,
     ``landing_not_arrived``, ``search_field_not_found``, ``results_not_reached``,
-    ``progress_unchanged``, ``return_failed`` or ``redeem_interstitial``.
+    ``progress_unchanged``, ``no_change``, ``no_observation``, ``return_failed`` or
+    ``redeem_interstitial``.
 
-    When the final round removes the row, ``badge_after`` stays at the last badge
-    that was readable (``N-1/N``); ``verification='progress_complete'`` and the
-    detail's expected ``N/N`` are the authoritative completion evidence.
+    When the row disappears after a verified round, ``badge_after`` stays at the
+    last badge that was readable (``N-1/N``); ``verification='row_gone'`` and the
+    populated-sheet evidence are the authoritative completion evidence. A row
+    that vanishes before this visit has acted is not completion: it is the
+    withdrawn/stale-row case (``row_vanished``) handled by the engine.
     """
 
     key: str
@@ -919,41 +929,100 @@ def run_search_task(
                     break
                 continue
 
-            if not row_present and _trusted_surface(opened, current) and previous_badge is not None:
-                expected = min(previous_badge.completed + 1, previous_badge.total)
-                if expected >= previous_badge.total:
-                    record = RoundRecord(
-                        index=round_index,
-                        query=query,
-                        badge_before=previous_badge.text,
-                        badge_after=None,
-                        total=previous_badge.total,
-                        complete=True,
-                        detail=(
-                            f'the final {query!r} search advanced to {expected}/{previous_badge.total}; '
-                            'the completed row is gone from the populated boost list'
+            if not row_present:
+                total = previous_badge.total if previous_badge is not None else rounds_total
+                if _trusted_surface(opened, current):
+                    counter = (
+                        f'after the last readable counter {previous_badge.text}'
+                        if previous_badge is not None
+                        else 'with no readable counter before the round'
+                    )
+                    detail = (
+                        f'{entry.title!r} is gone from the populated boost list {counter} '
+                        f'after the {query!r} search; row_gone is completion'
+                    )
+                    round_records.append(
+                        RoundRecord(
+                            index=round_index,
+                            query=query,
+                            badge_before=_badge_text(previous_badge),
+                            badge_after=None,
+                            total=total,
+                            complete=True,
+                            detail=detail,
                         ),
                     )
-                    round_records.append(record)
                     state.record(spec.key)
                     completed_rounds += 1
-                    final_verification = 'progress_complete'
-                    final_detail = (
-                        f'{entry.title!r} completed the final round; expected {expected}/{previous_badge.total}, '
-                        'the row is gone from the populated boost list'
-                    )
+                    final_verification = 'row_gone'
+                    final_detail = detail
                     break
 
-            detail = (
-                progress_unchanged_detail(entry.title, previous_badge, after, advanced=1)
-                if row_present
-                else (
-                    f'progress_unchanged: expected '
-                    f'{min(previous_badge.completed + 1, previous_badge.total) if previous_badge is not None else "?"}/'
-                    f'{previous_badge.total if previous_badge is not None else "?"}, '
-                    f'saw the row gone before the final round ({entry.title!r})'
+                # The row is absent, but the frame that omitted it does not prove
+                # a populated sheet. That is a named surface failure, never an
+                # unchanged-progress comparison against a row that is not there.
+                detail = row_not_found_detail(entry.title, current)
+                round_records.append(
+                    RoundRecord(
+                        index=round_index,
+                        query=query,
+                        badge_before=_badge_text(previous_badge),
+                        badge_after=_badge_text(after),
+                        total=total,
+                        complete=False,
+                        detail=detail,
+                    ),
                 )
-            )
+                return _finish_failed(
+                    controller,
+                    capture,
+                    corpus,
+                    navigate,
+                    spec,
+                    entry,
+                    done_before,
+                    limit,
+                    verification='no_observation',
+                    done_after=state.count(spec.key),
+                    detail=detail,
+                    rounds=len(round_records),
+                    round_records=round_records,
+                    badge_before=badge_before,
+                    badge_after=after,
+                    taps=taps,
+                    return_state=return_state,
+                    dismissals=dismissals,
+                    clock=clock,
+                    sleep=sleep,
+                    route=route,
+                    templates=templates,
+                    return_timeout=return_timeout,
+                    return_interval=return_interval,
+                    return_attempts=return_attempts,
+                    settle=settle,
+                    logger=log,
+                )
+
+            # The row is still present, so the only honest comparison is the
+            # counter. A counter that was never readable is named as such
+            # instead of producing an ``expected ?/?`` sentence.
+            if previous_badge is None:
+                observed = after.text if after is not None else 'unreadable'
+                detail = (
+                    f'{entry.title!r} had no readable counter before the {query!r} search; '
+                    f'the row now reads {observed}; the round is not claimed'
+                )
+                verification = 'counter_unreadable'
+            elif after is None:
+                expected = min(previous_badge.completed + 1, previous_badge.total)
+                detail = (
+                    f'{entry.title!r} is still present but its counter could not be read after the '
+                    f'{query!r} search: expected {expected}/{previous_badge.total}, saw unreadable'
+                )
+                verification = 'no_change'
+            else:
+                detail = progress_unchanged_detail(entry.title, previous_badge, after, advanced=1)
+                verification = 'progress_unchanged'
             round_records.append(
                 RoundRecord(
                     index=round_index,
@@ -974,7 +1043,7 @@ def run_search_task(
                 entry,
                 done_before,
                 limit,
-                verification='progress_unchanged',
+                verification=verification,
                 done_after=state.count(spec.key),
                 detail=detail,
                 rounds=len(round_records),
