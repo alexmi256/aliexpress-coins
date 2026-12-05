@@ -11,7 +11,8 @@ The measured contract (``specs/flows.yaml``) has four destinations:
 
 * **no dialog** — the row flips to the drawn check and the balance moves by +1
   (observed 2026-11-20); the permission may still be ``ignore``;
-* **the app pre-prompt** — ``Receive timely notifications``. Its
+* **the app pre-prompt** — ``Receive timely notifications`` or the 2026-12-04
+  ``Don't miss out on coins`` variant. The older prompt's
   ``Enable all notifications`` control is a transition to the system dialog,
   not a dismissal;
 * **the system dialog** — ``Allow AliExpress to send you notifications?`` with
@@ -22,6 +23,16 @@ The measured contract (``specs/flows.yaml``) has four destinations:
   is ``routed_to_settings`` and the task stops. The executor never flips that
   switch, because changing system settings outside the permission is out of
   scope.
+
+The 2026-12-04 restyled pre-prompt is a dead end by tap: its visible CTA opens
+the app-info page, and its hidden ``Enable all notifications`` button has no
+on-screen bounds. The measured route on that layout is :class:`PmGrant`, the
+documented ``adb shell pm grant ... POST_NOTIFICATIONS`` command. It is used
+only when a prompt offers no measurable grant control, and the result is always
+re-read on a forced shortcut re-entry: the app notices the grant, credits the
+row and removes it (live 2026-12-05, ``343 -> 348``). A grant that does not take,
+or a row that does not clear, is a named ``notification_grant_unavailable``
+cause rather than a retry against the task's attempts.
 
 A denial is an outcome, not a crash. The task records it, proves the app is
 still reachable and returns control to the run, so a user who says no does not
@@ -74,6 +85,7 @@ from aliexpress_coins.tasks.surface import (
 from aliexpress_coins.transport import AdbRunner, SubprocessAdbRunner
 
 __all__ = [
+    'ADB_GRANT_PERMISSION',
     'ALLOW_LABELS',
     'APP_PROMPT_MARKER',
     'DEFAULT_ARRIVAL_TIMEOUT',
@@ -96,7 +108,9 @@ __all__ = [
     'NotificationPermission',
     'NotificationResult',
     'NotificationScreen',
+    'PermissionGrant',
     'PermissionReading',
+    'PmGrant',
     'classify_notification_screen',
     'find_allow_control',
     'find_deny_control',
@@ -117,7 +131,20 @@ SYSTEM_DIALOG_MARKER = 'Allow AliExpress to send you notifications?'
 """The Android runtime POST_NOTIFICATIONS dialog's identifying sentence."""
 
 APP_PROMPT_MARKER = 'Receive timely notifications'
-"""The app's own pre-prompt, which can precede the system dialog."""
+"""The app's own legacy pre-prompt, which can precede the system dialog."""
+
+RESTYLED_APP_PROMPT_MARKER = "Don't miss out on coins"
+"""The 2026-12-04 app pre-prompt variant.
+
+Its only measurable copy is the heading and the sentence below it; the CTA is
+clipped behind the navigation bar and the real ``Enable all notifications``
+button is present in the view tree with zero bounds. Tapping the visible CTA
+leaves the app for the app-info settings page, so this prompt is a dead end for
+the measured-control route and the adb grant is used instead.
+"""
+
+RESTYLED_APP_PROMPT_BODY = 'Enable push notifications to collect your coins daily'
+"""The restyled prompt's body sentence, used to accept a cropped heading."""
 
 ENABLE_ALL_LABEL = 'Enable all notifications'
 """The app-prompt control that transitions to the system dialog."""
@@ -146,6 +173,12 @@ NOTIFICATION_PACKAGE = 'com.alibaba.aliexpresshd'
 
 NOTIFICATION_PERMISSION = 'POST_NOTIFICATION'
 """The ``appops``/runtime name of the notification permission."""
+
+ADB_GRANT_PERMISSION = 'android.permission.POST_NOTIFICATIONS'
+"""The runtime permission granted by the documented adb fallback."""
+
+GRANT_VIA_ADB = 'grant_via_adb'
+"""The internal stop that asks the caller for the measured adb grant route."""
 
 NOTIFICATION_SWEEP_FAMILIES: frozenset[str] = frozenset(
     {
@@ -266,9 +299,10 @@ class NotificationResult:
     ``already_done`` when the row was already claimed; ``permission_denied``
     when the dialog or a failed grant left the permission off;
     ``routed_to_settings`` when the app sent the flow to OS settings;
-    ``unavailable`` when the row was absent; ``daily_limit``, ``not_settled``,
-    ``task_surface_unavailable``, ``no_change``, ``grant_not_observed`` or
-    ``error`` on the others.
+    ``unavailable`` when the row was absent; ``grant_unavailable`` when the adb
+    fallback could not be run or the probe still denied it;
+    ``daily_limit``, ``not_settled``, ``task_surface_unavailable``,
+    ``no_change``, ``grant_not_observed`` or ``error`` on the others.
     """
 
     key: str
@@ -288,6 +322,10 @@ class NotificationResult:
     screen: str | None = None
     permission_before: PermissionReading | None = None
     permission_after: PermissionReading | None = None
+    grant_route: str | None = None
+    """``adb`` when the documented ``pm grant`` route was used, else ``None``."""
+    grant_detail: str | None = None
+    """The grant command's output or the reason it was not used."""
     stop: str | None = None
 
     def __post_init__(self) -> None:
@@ -360,6 +398,8 @@ class NotificationResult:
             'permission_before': None if self.permission_before is None else self.permission_before.as_dict(),
             'permission_after': None if self.permission_after is None else self.permission_after.as_dict(),
             'granted': self.granted,
+            'grant_route': self.grant_route,
+            'grant_detail': self.grant_detail,
             'stop': self.stop,
         }
 
@@ -380,7 +420,7 @@ def classify_notification_screen(
     state = classification if classification is not None else classify(snapshot)
     if contains_text(snapshot, SYSTEM_DIALOG_MARKER):
         return NotificationScreen.SYSTEM_DIALOG
-    if contains_text(snapshot, APP_PROMPT_MARKER):
+    if is_app_prompt(snapshot):
         return NotificationScreen.APP_PROMPT
     if contains_text(snapshot, OS_SETTINGS_MARKER):
         blocked = contains_text(snapshot, OS_SETTINGS_BLOCKED_MARKER)
@@ -403,8 +443,16 @@ def is_system_dialog(snapshot: Snapshot) -> bool:
 
 
 def is_app_prompt(snapshot: Snapshot) -> bool:
-    """Whether the app's ``Receive timely notifications`` prompt is present."""
-    return contains_text(snapshot, APP_PROMPT_MARKER)
+    """Whether either measured app pre-prompt is present.
+
+    The 2026-12-04 restyled prompt replaced the old heading, so both the
+    ``Receive timely notifications`` copy and the new ``Don't miss out on
+    coins`` heading/body are the same executor state.
+    """
+    return any(
+        contains_text(snapshot, marker)
+        for marker in (APP_PROMPT_MARKER, RESTYLED_APP_PROMPT_MARKER, RESTYLED_APP_PROMPT_BODY)
+    )
 
 
 def is_os_settings(snapshot: Snapshot) -> bool:
@@ -509,6 +557,75 @@ class AppOpsPermissionProbe:
 AdbNotificationPermissionProbe = AppOpsPermissionProbe
 
 
+@dataclass(frozen=True, slots=True)
+class PermissionGrant:
+    """The result of one documented ``pm grant`` attempt."""
+
+    ok: bool
+    raw: str | None = None
+    source: str = 'pm'
+
+    def as_dict(self) -> dict[str, object]:
+        """Render the command's evidence for ``run.json``."""
+        return {'ok': self.ok, 'raw': self.raw, 'source': self.source}
+
+
+class PmGrant:
+    """Grant ``POST_NOTIFICATIONS`` through the documented adb command.
+
+    This is not a tap and not a guess: it is the operator-documented command
+    ``adb shell pm grant <package> android.permission.POST_NOTIFICATIONS``. It
+    is used only when the app's prompt has no measurable grant control. The
+    caller must re-enter the coins page and prove the row cleared; the returned
+    permission reading alone is not completion evidence.
+    """
+
+    def __init__(
+        self,
+        serial: str,
+        *,
+        runner: ProbeRunner | None = None,
+        timeout: float = 10.0,
+        package: str = NOTIFICATION_PACKAGE,
+    ) -> None:
+        if not serial.strip():
+            raise ValueError('an adb serial is required')
+        if timeout <= 0:
+            raise ValueError('the grant timeout must be positive')
+        self.serial = serial
+        self.package = package
+        self._runner = runner if runner is not None else _SubprocessProbeRunner()
+        self._timeout = timeout
+
+    def __call__(self) -> PermissionGrant:
+        """Run ``pm grant`` once and report its exit status."""
+        args = (
+            'adb',
+            '-s',
+            self.serial,
+            'shell',
+            'pm',
+            'grant',
+            self.package,
+            ADB_GRANT_PERMISSION,
+        )
+        try:
+            result = self._runner(args, self._timeout)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return PermissionGrant(False, raw=f'{type(exc).__name__}: {exc}')
+        returncode = int(getattr(result, 'returncode', 0))
+        stdout = _text_output(getattr(result, 'stdout', ''))
+        stderr = _text_output(getattr(result, 'stderr', ''))
+        raw = (stdout or stderr).strip() or None
+        if returncode != 0:
+            return PermissionGrant(False, raw=raw or f'pm grant exited {returncode}')
+        return PermissionGrant(True, raw=raw)
+
+
+# A descriptive alias for callers that name the transport rather than the command.
+AdbNotificationPermissionGranter = PmGrant
+
+
 def run_notifications_task(
     controller: Controller,
     capture: CaptureSource,
@@ -529,6 +646,7 @@ def run_notifications_task(
     return_attempts: int = DEFAULT_RETURN_ATTEMPTS,
     settle: float = 0.0,
     permission_probe: Callable[[], PermissionReading | str | bool | None] | None = None,
+    permission_grant: Callable[[], PermissionGrant] | None = None,
     enable_notifications: bool = True,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
@@ -693,10 +811,44 @@ def run_notifications_task(
             dialog_appeared=dialog_appeared,
             grant_attempted=grant_attempted,
             denial_attempted=denial_attempted,
+            can_grant_via_adb=(
+                permission_grant is not None and (permission_before is None or not permission_before.granted)
+            ),
         )
         current = _capture(capture)
         final_screen = classify_notification_screen(current)
         final_classification = classify(current)
+        if stop == GRANT_VIA_ADB:
+            return _finish_grant_via_adb(
+                controller,
+                capture,
+                sweep_corpus,
+                navigate,
+                state,
+                spec,
+                entry,
+                done_before,
+                limit,
+                current=current,
+                taps=taps,
+                dismissals=dismissals,
+                route=route,
+                templates=templates,
+                load_timeout=load_timeout,
+                return_timeout=return_timeout,
+                return_interval=return_interval,
+                return_attempts=return_attempts,
+                settle=settle,
+                clock=clock,
+                sleep=sleep,
+                logger=log,
+                permission_before=permission_before,
+                permission_grant=permission_grant,
+                permission_probe=permission_probe,
+                notification_screen=final_screen,
+                classification=final_classification,
+                dialog_appeared=dialog_appeared,
+            )
         if stop is not None:
             _record_once(state, spec)
             return _finish_denied_or_routed(
@@ -743,7 +895,7 @@ def run_notifications_task(
             and permission_after.granted
             and (permission_before is None or not permission_before.granted)
         ):
-            return _finish_permission_granted(
+            return _finish_verified_grant(
                 controller,
                 capture,
                 sweep_corpus,
@@ -758,6 +910,7 @@ def run_notifications_task(
                 dismissals=dismissals,
                 route=route,
                 templates=templates,
+                load_timeout=load_timeout,
                 return_timeout=return_timeout,
                 return_interval=return_interval,
                 return_attempts=return_attempts,
@@ -767,6 +920,8 @@ def run_notifications_task(
                 logger=log,
                 permission_before=permission_before,
                 permission_after=permission_after,
+                grant_route='dialog',
+                grant_detail='runtime dialog Allow',
                 notification_screen=final_screen,
                 classification=final_classification,
                 dialog_appeared=dialog_appeared,
@@ -888,10 +1043,44 @@ def run_notifications_task(
             dialog_appeared=dialog_appeared,
             grant_attempted=grant_attempted,
             denial_attempted=denial_attempted,
+            can_grant_via_adb=(
+                permission_grant is not None and (permission_before is None or not permission_before.granted)
+            ),
         )
         current = _capture(capture)
         final_screen = classify_notification_screen(current)
         final_classification = classify(current)
+        if stop == GRANT_VIA_ADB:
+            return _finish_grant_via_adb(
+                controller,
+                capture,
+                sweep_corpus,
+                navigate,
+                state,
+                spec,
+                entry,
+                done_before,
+                limit,
+                current=current,
+                taps=taps,
+                dismissals=dismissals,
+                route=route,
+                templates=templates,
+                load_timeout=load_timeout,
+                return_timeout=return_timeout,
+                return_interval=return_interval,
+                return_attempts=return_attempts,
+                settle=settle,
+                clock=clock,
+                sleep=sleep,
+                logger=log,
+                permission_before=permission_before,
+                permission_grant=permission_grant,
+                permission_probe=permission_probe,
+                notification_screen=final_screen,
+                classification=final_classification,
+                dialog_appeared=dialog_appeared,
+            )
         permission_after = _probe(permission_probe, log)
 
         if stop is not None:
@@ -1037,7 +1226,10 @@ def run_notifications_task(
             and permission_after.granted
             and (permission_before is None or not permission_before.granted)
         )
-        if verdict.decisive or permission_completion:
+        # A grant we just attempted is only complete when the row proves it on
+        # the fresh surface. The probe remains supporting evidence; without a
+        # grant attempt it keeps its historical completion role.
+        if verdict.decisive or (permission_completion and not grant_attempted):
             verification = verdict.status if verdict.decisive else 'permission_granted'
             detail = (
                 verdict.detail
@@ -1194,8 +1386,17 @@ def _wait_after_action(
     dialog_appeared: bool,
     grant_attempted: bool,
     denial_attempted: bool,
+    can_grant_via_adb: bool = False,
 ) -> tuple[str | None, bool, bool, bool]:
-    """Follow the row's action until a prompt, settings redirect or completion."""
+    """Follow the row's action until a prompt, settings redirect or completion.
+
+    ``can_grant_via_adb`` is true only when the live caller supplied the
+    documented ``pm grant`` seam. An app prompt with no measurable grant control
+    then asks the caller for that route instead of waiting out the arrival
+    budget. An open system dialog is never left behind for that route: it is
+    handled by its own measured controls, because the adb grant does not remove
+    a system window the re-entry cannot sweep.
+    """
     started = clock()
     deadline = started + arrival_timeout
     grant_deadline: float | None = None
@@ -1270,6 +1471,8 @@ def _wait_after_action(
                     sleep(min(interval, max(0.0, enable_deadline - now)))
                     current = _capture(capture)
                     continue
+                if can_grant_via_adb:
+                    return GRANT_VIA_ADB, dialog_appeared, grant_attempted, denial_attempted
                 deny = find_deny_control(current)
                 if deny is not None and not denial_attempted:
                     taps.append(
@@ -1281,6 +1484,8 @@ def _wait_after_action(
                     )
                     denial_attempted = True
                 return 'permission_denied', dialog_appeared, grant_attempted, denial_attempted
+            if can_grant_via_adb and enable_notifications:
+                return GRANT_VIA_ADB, dialog_appeared, grant_attempted, denial_attempted
             deny = find_deny_control(current)
             if deny is not None and not denial_attempted:
                 taps.append(
@@ -1790,7 +1995,7 @@ def _finish_already_done(
     )
 
 
-def _finish_permission_granted(
+def _finish_grant_via_adb(
     controller: Controller,
     capture: CaptureSource,
     corpus: PopupCorpus,
@@ -1806,6 +2011,141 @@ def _finish_permission_granted(
     dismissals: Sequence[DismissReport],
     route: SurfaceRoute,
     templates: TemplateStore | None,
+    load_timeout: float,
+    return_timeout: float,
+    return_interval: float,
+    return_attempts: int,
+    settle: float,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+    logger: logging.Logger,
+    permission_before: PermissionReading | None,
+    permission_grant: Callable[[], PermissionGrant] | None,
+    permission_probe: Callable[[], PermissionReading | str | bool | None] | None,
+    notification_screen: NotificationScreen | None,
+    classification: Classification | None,
+    dialog_appeared: bool,
+) -> NotificationResult:
+    """Grant through the documented adb command, then prove the app noticed.
+
+    The grant is only half the task: the app's own row is the completion
+    evidence. A forced shortcut re-entry makes the app re-read the permission,
+    and the row must then be gone or carry its completed control. A failed
+    grant or an unchanged row is a named non-retryable cause, never a retry
+    against the family's attempts.
+    """
+    if permission_grant is None:  # pragma: no cover - _wait_after_action only asks when supplied
+        grant = PermissionGrant(False, raw='no adb grant seam was supplied')
+    else:
+        try:
+            grant = permission_grant()
+        except Exception as exc:
+            grant = PermissionGrant(False, raw=f'{type(exc).__name__}: {exc}')
+    permission_after = _probe(permission_probe, logger)
+
+    def failed(*, verification: str, detail: str, return_state: ReturnResult | None = None) -> NotificationResult:
+        return _finish_failed(
+            controller,
+            capture,
+            corpus,
+            navigate,
+            spec,
+            entry,
+            done_before,
+            limit,
+            verification=verification,
+            detail=detail,
+            taps=taps,
+            dismissals=dismissals,
+            return_state=return_state,
+            route=route,
+            templates=templates,
+            return_timeout=return_timeout,
+            return_interval=return_interval,
+            return_attempts=return_attempts,
+            settle=settle,
+            clock=clock,
+            sleep=sleep,
+            logger=logger,
+            permission_before=permission_before,
+            permission_after=permission_after,
+            notification_screen=notification_screen,
+            classification=classification,
+            dialog_appeared=dialog_appeared,
+            grant_route='adb',
+            grant_detail=grant.raw,
+            stop=verification,
+        )
+
+    if not grant.ok:
+        return failed(
+            verification='grant_unavailable',
+            detail=f'the documented adb notification grant failed: {grant.raw or "no output"}',
+        )
+    if permission_after is None:
+        return failed(
+            verification='grant_unavailable',
+            detail='the adb notification grant ran but no permission probe was supplied to confirm it',
+        )
+    if not permission_after.granted:
+        return failed(
+            verification='grant_unavailable',
+            detail=(
+                'the adb notification grant ran but the permission probe still reports '
+                f'{permission_after.state.value}: {permission_after.raw or "no output"}'
+            ),
+        )
+
+    return _finish_verified_grant(
+        controller,
+        capture,
+        corpus,
+        navigate,
+        state,
+        spec,
+        entry,
+        done_before,
+        limit,
+        current=current,
+        taps=taps,
+        dismissals=dismissals,
+        route=route,
+        templates=templates,
+        load_timeout=load_timeout,
+        return_timeout=return_timeout,
+        return_interval=return_interval,
+        return_attempts=return_attempts,
+        settle=settle,
+        clock=clock,
+        sleep=sleep,
+        logger=logger,
+        permission_before=permission_before,
+        permission_after=permission_after,
+        grant_route='adb',
+        grant_detail=grant.raw,
+        notification_screen=notification_screen,
+        classification=classification,
+        dialog_appeared=dialog_appeared,
+    )
+
+
+def _finish_verified_grant(
+    controller: Controller,
+    capture: CaptureSource,
+    corpus: PopupCorpus,
+    navigate: RouteFirer,
+    state: DailyStateStore,
+    spec: AllowedTaskSpec,
+    entry: RosterEntry,
+    done_before: int,
+    limit: int,
+    *,
+    current: Snapshot,
+    taps: Sequence[TapRecord],
+    dismissals: Sequence[DismissReport],
+    route: SurfaceRoute,
+    templates: TemplateStore | None,
+    load_timeout: float,
     return_timeout: float,
     return_interval: float,
     return_attempts: int,
@@ -1815,11 +2155,14 @@ def _finish_permission_granted(
     logger: logging.Logger,
     permission_before: PermissionReading | None,
     permission_after: PermissionReading,
+    grant_route: str,
+    grant_detail: str | None,
     notification_screen: NotificationScreen | None,
     classification: Classification | None,
     dialog_appeared: bool,
 ) -> NotificationResult:
-    """Record a grant proved by the probe after an entry prompt."""
+    """Prove a grant on a fresh re-entry and the row it was meant to clear."""
+    local_dismissals = dismissals
     return_state = return_to_coins_page(
         controller,
         capture,
@@ -1832,32 +2175,123 @@ def _finish_permission_granted(
         interval=return_interval,
         attempts=return_attempts,
         settle=settle,
+        force_reentry=True,
         clock=clock,
         sleep=sleep,
         logger=logger,
     )
-    state.record(spec.key)
-    detail = 'the notification permission probe reports the permission as granted'
     if not return_state.returned:
-        detail = f'{detail}; the shortcut route did not prove the coins page'
+        return _finish_failed(
+            controller,
+            capture,
+            corpus,
+            navigate,
+            spec,
+            entry,
+            done_before,
+            limit,
+            verification='grant_not_observed',
+            detail=f'the {grant_route} grant took but the forced shortcut re-entry did not prove the coins page',
+            taps=taps,
+            dismissals=local_dismissals,
+            return_state=return_state,
+            route=route,
+            templates=templates,
+            return_timeout=return_timeout,
+            return_interval=return_interval,
+            return_attempts=return_attempts,
+            settle=settle,
+            clock=clock,
+            sleep=sleep,
+            logger=logger,
+            permission_before=permission_before,
+            permission_after=permission_after,
+            notification_screen=notification_screen,
+            classification=classification,
+            dialog_appeared=dialog_appeared,
+            grant_route=grant_route,
+            grant_detail=grant_detail,
+            stop='grant_not_observed',
+        )
+
+    verdict, verify_dismiss, verify_return = _verify_row(
+        controller,
+        capture,
+        corpus,
+        navigate,
+        entry.title,
+        return_state.snapshot if return_state.snapshot is not None else current,
+        subtitle_patterns=entry.spec.label_patterns if entry.spec is not None else (),
+        templates=templates,
+        route=route,
+        load_timeout=load_timeout,
+        interval=DEFAULT_INTERVAL,
+        settle=settle,
+        timeout=return_timeout,
+        return_interval=return_interval,
+        return_attempts=return_attempts,
+        clock=clock,
+        sleep=sleep,
+        logger=logger,
+    )
+    final_return = verify_return if verify_return is not None else return_state
+    if verify_dismiss is not None:
+        local_dismissals = (*local_dismissals, verify_dismiss)
+    if not verdict.decisive:
+        return _finish_failed(
+            controller,
+            capture,
+            corpus,
+            navigate,
+            spec,
+            entry,
+            done_before,
+            limit,
+            verification='grant_not_observed',
+            detail=f'the {grant_route} grant took but the row did not clear after re-entry: {verdict.detail}',
+            taps=taps,
+            dismissals=local_dismissals,
+            return_state=final_return,
+            route=route,
+            templates=templates,
+            return_timeout=return_timeout,
+            return_interval=return_interval,
+            return_attempts=return_attempts,
+            settle=settle,
+            clock=clock,
+            sleep=sleep,
+            logger=logger,
+            permission_before=permission_before,
+            permission_after=permission_after,
+            notification_screen=notification_screen,
+            classification=classification,
+            dialog_appeared=dialog_appeared,
+            grant_route=grant_route,
+            grant_detail=grant_detail,
+            stop='grant_not_observed',
+        )
+
+    state.record(spec.key)
     return _terminal(
         spec,
         entry.title,
         NotificationOutcome.COMPLETED,
-        verification='permission_granted',
-        detail=detail,
+        verification=verdict.status,
+        detail=f'the app re-read the {grant_route} notification grant on re-entry; {verdict.detail}',
         limit=limit,
         done_before=done_before,
         done_after=state.count(spec.key),
         taps=taps,
-        dismissals=dismissals,
-        return_state=return_state,
+        dismissals=local_dismissals,
+        return_state=final_return,
         recorded=True,
         dialog_appeared=dialog_appeared,
         classification=None if classification is None else classification.state.value,
         screen=None if notification_screen is None else notification_screen.value,
         permission_before=permission_before,
         permission_after=permission_after,
+        grant_route=grant_route,
+        grant_detail=grant_detail,
         logger=logger,
     )
 
@@ -2034,6 +2468,9 @@ def _finish_failed(
     notification_screen: NotificationScreen | None = None,
     classification: Classification | None = None,
     dialog_appeared: bool = False,
+    grant_route: str | None = None,
+    grant_detail: str | None = None,
+    stop: str | None = None,
 ) -> NotificationResult:
     state = return_state
     if state is None:
@@ -2053,7 +2490,10 @@ def _finish_failed(
             logger=logger,
         )
     if not state.returned:
-        verification = 'return_failed'
+        # The refunded grant failure is the primary cause; a second cleanup
+        # failure must not rename it to a retryable task failure.
+        if verification != 'grant_unavailable':
+            verification = 'return_failed'
         detail = f'{detail}; the shortcut route did not prove the coins page'
     return _terminal(
         spec,
@@ -2072,6 +2512,9 @@ def _finish_failed(
         permission_before=permission_before,
         permission_after=permission_after,
         dialog_appeared=dialog_appeared,
+        grant_route=grant_route,
+        grant_detail=grant_detail,
+        stop=stop,
         logger=logger,
     )
 
@@ -2095,6 +2538,8 @@ def _terminal(
     screen: str | None = None,
     permission_before: PermissionReading | None = None,
     permission_after: PermissionReading | None = None,
+    grant_route: str | None = None,
+    grant_detail: str | None = None,
     stop: str | None = None,
     logger: logging.Logger | None = None,
 ) -> NotificationResult:
@@ -2116,6 +2561,8 @@ def _terminal(
         screen=screen,
         permission_before=permission_before,
         permission_after=permission_after,
+        grant_route=grant_route,
+        grant_detail=grant_detail,
         stop=stop,
     )
     if logger is not None:

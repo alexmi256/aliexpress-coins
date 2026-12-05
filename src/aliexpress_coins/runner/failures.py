@@ -24,6 +24,7 @@ navigation_failed     route       none        the route's own warm re-entry; fal
 surface_incomplete    route       none        the destination never rendered; no attempt is spent (#202)
 action_unbound        perception  none        stop with the unreadable card crop; never dispatch a guess
 popup_unclosable      control     none        abort the run immediately (never tap a guess)
+notification_grant_unavailable task none    no grant route took; leave the row for a later day, no attempt billed
 task_unverified       task        task x1     retry only when no action was taken; else report
 unexpected_screen     safety      none        fail a task on the third sighting; abort only if recovery fails
 dangerous_control     safety      none        abort on a short buy/checkout/cart/redeem caption while a task is running
@@ -116,6 +117,7 @@ class FailureCode(StrEnum):
     SURFACE_INCOMPLETE = 'surface_incomplete'
     ACTION_UNBOUND = 'action_unbound'
     POPUP_UNCLOSABLE = 'popup_unclosable'
+    NOTIFICATION_GRANT_UNAVAILABLE = 'notification_grant_unavailable'
     TASK_UNVERIFIED = 'task_unverified'
     UNEXPECTED_SCREEN = 'unexpected_screen'
     DANGEROUS_CONTROL = 'dangerous_control'
@@ -232,6 +234,14 @@ FAILURE_TABLE: dict[FailureCode, FailureSpec] = {
         0,
         True,
         'A popup could not be dismissed without guessing at a tap.',
+    ),
+    FailureCode.NOTIFICATION_GRANT_UNAVAILABLE: FailureSpec(
+        FailureCode.NOTIFICATION_GRANT_UNAVAILABLE,
+        FailureStage.TASK,
+        RetryScope.NONE,
+        0,
+        False,
+        'The notification permission could not be granted; the row was left for a later day, not retried.',
     ),
     FailureCode.TASK_UNVERIFIED: FailureSpec(
         FailureCode.TASK_UNVERIFIED,

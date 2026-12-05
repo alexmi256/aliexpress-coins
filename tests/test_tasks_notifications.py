@@ -36,7 +36,9 @@ from aliexpress_coins.tasks.notifications import (
     NotificationOutcome,
     NotificationPermission,
     NotificationScreen,
+    PermissionGrant,
     PermissionReading,
+    PmGrant,
     _sweep_corpus,
     classify_notification_screen,
     find_allow_control,
@@ -231,6 +233,20 @@ def _app_prompt_frame(*, enable: bool = True) -> Snapshot:
         boxes.append(_box('Enable all notifications', 474, 1650, 726, 1681))
     boxes.append(_box('No thanks', 540, 1852, 660, 1882))
     return _snapshot(*boxes)
+
+
+def _restyled_prompt_frame() -> Snapshot:
+    """The 2026-12-04 pre-prompt: heading/body, no OCR-visible grant control.
+
+    The real view tree still has a zero-bounds ``Enable all notifications``
+    button and a clipped CTA that opens app-info settings. OCR sees neither as
+    a tappable control, so this is the measured dead-end that needs the adb
+    grant.
+    """
+    return _snapshot(
+        _box("Don't miss out on coins", 36, 945, 662, 1004),
+        _box('Enable push notifications to collect your coins daily', 35, 1055, 1075, 1108),
+    )
 
 
 def _os_settings_frame(*, granted: bool = False) -> Snapshot:
@@ -791,6 +807,441 @@ def test_the_app_pre_prompt_is_followed_to_the_system_dialog(
     assert [tap.label for tap in result.taps] == ['GO', 'Enable all notifications', 'Allow']
 
 
+def _grant_world(*, row_clears: bool = True) -> _World:
+    """The restyled prompt, then a forced shortcut re-entry and boost read."""
+    target = 'boost_done' if row_clears else 'boost_still'
+    return _World(
+        {
+            'boost': (_boost_frame(),),
+            'prompt': (_restyled_prompt_frame(),),
+            'coins': (_coins_frame(),),
+            'boost_done': (_boost_frame(row=False),),
+            'boost_still': (_boost_frame(),),
+        },
+        {
+            ('boost', 'GO'): 'prompt',
+            ('coins', 'Earn more >'): target,
+        },
+    )
+
+
+def test_the_restyled_prompt_is_an_app_prompt_without_a_measured_grant_control() -> None:
+    frame = _restyled_prompt_frame()
+
+    assert is_app_prompt(frame) is True
+    assert classify_notification_screen(frame) is NotificationScreen.APP_PROMPT
+    assert find_grant_control(frame) is None
+    assert find_enable_all_control(frame) is None
+    assert find_deny_control(frame) is None
+
+
+@pytest.mark.slow
+def test_the_restyled_prompt_grants_via_adb_and_proves_the_row_after_reentry(
+    catalogue: TaskCatalogue,
+    corpus: PopupCorpus,
+    tmp_path: Path,
+) -> None:
+    world = _grant_world()
+    state = _state(tmp_path)
+    readings = iter(('ignore', 'allow'))
+    grants: list[int] = []
+
+    def grant() -> PermissionGrant:
+        grants.append(1)
+        return PermissionGrant(True, raw='')
+
+    result = _run(
+        world,
+        catalogue,
+        corpus,
+        state,
+        permission_probe=lambda: next(readings, 'allow'),
+        permission_grant=grant,
+    )
+
+    assert result.outcome is NotificationOutcome.COMPLETED
+    assert result.verification == 'row_gone'
+    assert result.dialog_appeared is False
+    assert result.granted is True
+    assert result.grant_route == 'adb'
+    assert result.recorded is True
+    assert state.count('notifications') == 1
+    assert [tap.label for tap in result.taps] == ['GO']
+    assert grants == [1]
+    assert result.returned is True
+    assert result.as_dict()['grant_route'] == 'adb'
+
+
+@pytest.mark.parametrize(
+    ('granter', 'expected'),
+    [
+        (lambda: PermissionGrant(False, raw='java.lang.SecurityException'), 'SecurityException'),
+        (lambda: (_ for _ in ()).throw(OSError('adb gone')), 'adb gone'),
+    ],
+)
+@pytest.mark.slow
+def test_a_grant_command_failure_is_a_named_unavailable_cause(
+    catalogue: TaskCatalogue,
+    corpus: PopupCorpus,
+    tmp_path: Path,
+    granter: Callable[[], PermissionGrant],
+    expected: str,
+) -> None:
+    from aliexpress_coins.runner import engine
+    from aliexpress_coins.runner.failures import FailureCode
+
+    world = _grant_world()
+    state = _state(tmp_path)
+
+    result = _run(
+        world,
+        catalogue,
+        corpus,
+        state,
+        permission_probe=lambda: 'ignore',
+        permission_grant=granter,
+    )
+
+    assert result.outcome is NotificationOutcome.FAILED
+    assert result.verification == 'grant_unavailable'
+    assert result.grant_route == 'adb'
+    assert result.recorded is False
+    assert state.count('notifications') == 0
+    assert expected in result.detail
+    assert [tap.label for tap in result.taps] == ['GO']
+
+    normalised = engine._from_executor(result)
+    assert normalised.failure is not None
+    assert normalised.failure.code is FailureCode.NOTIFICATION_GRANT_UNAVAILABLE
+    assert normalised.failure.retryable is False
+
+
+@pytest.mark.slow
+def test_a_grant_failure_keeps_its_name_when_cleanup_also_fails(
+    catalogue: TaskCatalogue,
+    corpus: PopupCorpus,
+    tmp_path: Path,
+) -> None:
+    from aliexpress_coins.runner import engine
+    from aliexpress_coins.runner.failures import FailureCode
+
+    world = _grant_world()
+    world._fail_navigation = True
+
+    result = _run(
+        world,
+        catalogue,
+        corpus,
+        _state(tmp_path),
+        permission_probe=lambda: 'ignore',
+        permission_grant=lambda: PermissionGrant(False, raw='java.lang.SecurityException'),
+    )
+
+    assert result.outcome is NotificationOutcome.FAILED
+    assert result.verification == 'grant_unavailable'
+    assert result.returned is False
+    assert 'did not prove the coins page' in result.detail
+    normalised = engine._from_executor(result)
+    assert normalised.failure is not None
+    assert normalised.failure.code is FailureCode.NOTIFICATION_GRANT_UNAVAILABLE
+    assert engine._page_did_not_load(normalised) is True
+
+
+@pytest.mark.slow
+def test_a_dialog_grant_that_leaves_the_row_present_is_not_complete(
+    catalogue: TaskCatalogue,
+    corpus: PopupCorpus,
+    tmp_path: Path,
+) -> None:
+    world = _dialog_world(done=False)
+    state = _state(tmp_path)
+    readings = iter(('ignore', 'allow'))
+
+    result = _run(
+        world,
+        catalogue,
+        corpus,
+        state,
+        permission_probe=lambda: next(readings, 'allow'),
+    )
+
+    assert result.outcome is NotificationOutcome.FAILED
+    assert result.verification == 'no_change'
+    assert result.recorded is False
+    assert state.count('notifications') == 0
+
+
+@pytest.mark.slow
+def test_a_grant_without_a_probe_is_reported_as_unavailable(
+    catalogue: TaskCatalogue,
+    corpus: PopupCorpus,
+    tmp_path: Path,
+) -> None:
+    result = _run(
+        _grant_world(),
+        catalogue,
+        corpus,
+        _state(tmp_path),
+        permission_grant=lambda: PermissionGrant(True, raw=''),
+    )
+
+    assert result.outcome is NotificationOutcome.FAILED
+    assert result.verification == 'grant_unavailable'
+    assert 'no permission probe' in result.detail
+
+
+@pytest.mark.slow
+def test_a_grant_that_the_probe_still_reads_denied_is_unavailable(
+    catalogue: TaskCatalogue,
+    corpus: PopupCorpus,
+    tmp_path: Path,
+) -> None:
+    result = _run(
+        _grant_world(),
+        catalogue,
+        corpus,
+        _state(tmp_path),
+        permission_probe=lambda: 'ignore',
+        permission_grant=lambda: PermissionGrant(True, raw=''),
+    )
+
+    assert result.outcome is NotificationOutcome.FAILED
+    assert result.verification == 'grant_unavailable'
+    assert result.permission_after is not None
+    assert result.permission_after.denied is True
+
+
+@pytest.mark.slow
+def test_a_grant_whose_reentry_fails_is_not_reported_complete(
+    catalogue: TaskCatalogue,
+    corpus: PopupCorpus,
+    tmp_path: Path,
+) -> None:
+    world = _grant_world()
+    world._fail_navigation = True
+    readings = iter(('ignore', 'allow'))
+
+    result = _run(
+        world,
+        catalogue,
+        corpus,
+        _state(tmp_path),
+        permission_probe=lambda: next(readings, 'allow'),
+        permission_grant=lambda: PermissionGrant(True, raw=''),
+    )
+
+    assert result.outcome is NotificationOutcome.FAILED
+    assert result.verification == 'return_failed'
+    assert result.returned is False
+
+
+@pytest.mark.slow
+def test_a_grant_that_leaves_the_row_present_is_not_complete(
+    catalogue: TaskCatalogue,
+    corpus: PopupCorpus,
+    tmp_path: Path,
+) -> None:
+    state = _state(tmp_path)
+    readings = iter(('ignore', 'allow'))
+
+    result = _run(
+        _grant_world(row_clears=False),
+        catalogue,
+        corpus,
+        state,
+        permission_probe=lambda: next(readings, 'allow'),
+        permission_grant=lambda: PermissionGrant(True, raw=''),
+    )
+
+    assert result.outcome is NotificationOutcome.FAILED
+    assert result.verification == 'grant_not_observed'
+    assert result.recorded is False
+    assert state.count('notifications') == 0
+
+
+@pytest.mark.slow
+def test_an_entry_prompt_grants_via_adb_and_proves_the_row_after_reentry(
+    catalogue: TaskCatalogue,
+    corpus: PopupCorpus,
+    tmp_path: Path,
+) -> None:
+    world = _World(
+        {
+            'prompt': (_restyled_prompt_frame(),),
+            'coins': (_coins_frame(),),
+            'boost_done': (_boost_frame(row=False),),
+        },
+        {('coins', 'Earn more >'): 'boost_done'},
+        start='prompt',
+    )
+    readings = iter(('ignore', 'allow'))
+
+    result = _run(
+        world,
+        catalogue,
+        corpus,
+        _state(tmp_path),
+        permission_probe=lambda: next(readings, 'allow'),
+        permission_grant=lambda: PermissionGrant(True, raw=''),
+    )
+
+    assert result.outcome is NotificationOutcome.COMPLETED
+    assert result.verification == 'row_gone'
+    assert result.grant_route == 'adb'
+    assert result.taps == ()
+
+
+@pytest.mark.slow
+def test_a_dialog_whose_allow_tap_does_not_take_is_denied_without_adb(
+    catalogue: TaskCatalogue,
+    corpus: PopupCorpus,
+    tmp_path: Path,
+) -> None:
+    world = _dialog_world(grant_works=False)
+    grants: list[int] = []
+
+    def grant() -> PermissionGrant:
+        grants.append(1)
+        return PermissionGrant(True, raw='')
+
+    result = _run(
+        world,
+        catalogue,
+        corpus,
+        _state(tmp_path),
+        permission_probe=lambda: 'ignore',
+        permission_grant=grant,
+    )
+
+    assert result.outcome is NotificationOutcome.PERMISSION_DENIED
+    assert result.verification == 'permission_denied'
+    assert result.grant_route is None
+    assert grants == []
+    assert [tap.label for tap in result.taps] == ['GO', 'Allow', "Don't allow"]
+
+
+@pytest.mark.slow
+def test_a_dialog_without_an_allow_control_is_denied_without_adb(
+    catalogue: TaskCatalogue,
+    corpus: PopupCorpus,
+    tmp_path: Path,
+) -> None:
+    world = _dialog_world(allow=False)
+    grants: list[int] = []
+
+    def grant() -> PermissionGrant:
+        grants.append(1)
+        return PermissionGrant(True, raw='')
+
+    result = _run(
+        world,
+        catalogue,
+        corpus,
+        _state(tmp_path),
+        permission_probe=lambda: 'ignore',
+        permission_grant=grant,
+    )
+
+    assert result.outcome is NotificationOutcome.PERMISSION_DENIED
+    assert result.grant_route is None
+    assert grants == []
+    assert [tap.label for tap in result.taps] == ['GO', "Don't allow"]
+
+
+@pytest.mark.slow
+def test_an_enable_tap_that_changes_nothing_can_fall_back_to_the_adb_grant(
+    catalogue: TaskCatalogue,
+    corpus: PopupCorpus,
+    tmp_path: Path,
+) -> None:
+    world = _World(
+        {
+            'boost': (_boost_frame(),),
+            'prompt': (_app_prompt_frame(),),
+            'coins': (_coins_frame(),),
+            'boost_done': (_boost_frame(row=False),),
+        },
+        {('boost', 'GO'): 'prompt', ('coins', 'Earn more >'): 'boost_done'},
+    )
+    readings = iter(('ignore', 'allow'))
+
+    result = _run(
+        world,
+        catalogue,
+        corpus,
+        _state(tmp_path),
+        permission_probe=lambda: next(readings, 'allow'),
+        permission_grant=lambda: PermissionGrant(True, raw=''),
+    )
+
+    assert result.outcome is NotificationOutcome.COMPLETED
+    assert result.grant_route == 'adb'
+    assert [tap.label for tap in result.taps] == ['GO', 'Enable all notifications']
+
+
+@pytest.mark.slow
+def test_the_grant_path_keeps_a_dismissal_seen_while_reading_the_row(
+    catalogue: TaskCatalogue,
+    corpus: PopupCorpus,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from aliexpress_coins.control.popups import DismissReport, DismissStop
+    from aliexpress_coins.tasks.discovery import BoostList, DiscoveryRoute
+
+    dismiss = DismissReport(closed=('promo',), attempts=(), frames=(), remaining=False, stop=DismissStop.CLEAR)
+    opened = BoostList(
+        snapshot=_boost_frame(row=False),
+        route=DiscoveryRoute.BOOST,
+        detail='boost',
+        dismiss=dismiss,
+    )
+    monkeypatch.setattr(notifications, 'open_boost_list', lambda *args, **kwargs: opened)
+    readings = iter(('ignore', 'allow'))
+
+    result = _run(
+        _grant_world(),
+        catalogue,
+        corpus,
+        _state(tmp_path),
+        permission_probe=lambda: next(readings, 'allow'),
+        permission_grant=lambda: PermissionGrant(True, raw=''),
+    )
+
+    assert result.completed is True
+    assert dismiss in result.dismissals
+
+
+def test_pm_grant_runs_the_documented_command_and_reports_failure() -> None:
+    calls: list[tuple[tuple[str, ...], float]] = []
+
+    def runner(args: Sequence[str], timeout: float) -> object:
+        calls.append((tuple(args), timeout))
+        return ok('')
+
+    grant = PmGrant('serial', runner=cast(Any, runner))
+
+    assert grant().ok is True
+    assert calls[0][0] == (
+        'adb',
+        '-s',
+        'serial',
+        'shell',
+        'pm',
+        'grant',
+        'com.alibaba.aliexpresshd',
+        'android.permission.POST_NOTIFICATIONS',
+    )
+    assert PmGrant('serial', runner=ScriptedAdbRunner(fail('boom')))().ok is False
+    assert PmGrant('serial', runner=ScriptedAdbRunner(OSError('adb gone')))().ok is False
+    assert PermissionGrant(True, raw='').as_dict() == {'ok': True, 'raw': '', 'source': 'pm'}
+
+    with pytest.raises(ValueError, match='serial'):
+        PmGrant(' ')
+    with pytest.raises(ValueError, match='positive'):
+        PmGrant('serial', timeout=0)
+
+
 @pytest.mark.slow
 def test_an_app_prompt_with_no_grant_path_is_recorded_as_denied(
     catalogue: TaskCatalogue,
@@ -1282,7 +1733,7 @@ def test_a_system_dialog_at_entry_is_handled_before_the_row_is_tapped(
 
 
 @pytest.mark.slow
-def test_an_entry_prompt_grant_is_probed_and_recorded_when_no_row_remains(
+def test_an_entry_prompt_grant_is_proven_by_the_row_after_reentry(
     catalogue: TaskCatalogue,
     corpus: PopupCorpus,
     tmp_path: Path,
@@ -1295,8 +1746,12 @@ def test_an_entry_prompt_grant_is_probed_and_recorded_when_no_row_remains(
         _box("Don't allow", 540, 1080, 660, 1115),
     )
     world = _World(
-        {'entry_dialog': (overlaying,), 'coins': (_coins_frame(),)},
-        {('entry_dialog', 'Allow'): 'coins'},
+        {
+            'entry_dialog': (overlaying,),
+            'coins': (_coins_frame(),),
+            'boost_done': (_boost_frame(row=False),),
+        },
+        {('entry_dialog', 'Allow'): 'coins', ('coins', 'Earn more >'): 'boost_done'},
         start='entry_dialog',
     )
     state = _state(tmp_path)
@@ -1311,7 +1766,7 @@ def test_an_entry_prompt_grant_is_probed_and_recorded_when_no_row_remains(
     )
 
     assert result.outcome is NotificationOutcome.COMPLETED
-    assert result.verification == 'permission_granted'
+    assert result.verification == 'row_gone'
     assert [tap.label for tap in result.taps] == ['Allow']
     assert result.recorded is True
     assert state.count('notifications') == 1
@@ -1528,7 +1983,7 @@ def test_an_entry_prompt_grant_without_a_probe_still_reports_what_it_saw(
 
 
 @pytest.mark.slow
-def test_an_entry_prompt_grant_keeps_the_grant_when_the_return_fails(
+def test_an_entry_prompt_grant_is_not_complete_when_the_return_fails(
     catalogue: TaskCatalogue,
     corpus: PopupCorpus,
     tmp_path: Path,
@@ -1543,18 +1998,21 @@ def test_an_entry_prompt_grant_keeps_the_grant_when_the_return_fails(
         start='entry_dialog',
         fail_navigation=True,
     )
+    state = _state(tmp_path)
     readings = iter(('ignore', 'allow'))
 
     result = _run(
         world,
         catalogue,
         corpus,
-        _state(tmp_path),
+        state,
         permission_probe=lambda: next(readings, 'allow'),
     )
 
-    assert result.outcome is NotificationOutcome.COMPLETED
-    assert result.verification == 'permission_granted'
+    assert result.outcome is NotificationOutcome.FAILED
+    assert result.verification == 'return_failed'
+    assert result.recorded is False
+    assert state.count('notifications') == 0
     assert result.returned is False
     assert result.detail.endswith('the shortcut route did not prove the coins page')
 

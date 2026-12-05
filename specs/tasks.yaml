@@ -278,10 +278,14 @@ allowed:
     repeatable: false
     max_per_run: 1
     notes: >-
-      The reward was credited on the row's GO even though POST_NOTIFICATIONS
-      stayed `ignore` (docs/05 §5b). The 2026-12-04 restyled row reads
-      `Enable notifications`; it is the same family, not a new task. The system
-      dialog needs its own handling (#28).
+      The older 2026-11-20 observation credited the row's GO even though
+      POST_NOTIFICATIONS stayed `ignore`; the 2026-12-04 restyled row reads
+      `Enable notifications` and now requires the permission (docs/05 §5b).
+      When the restyled pre-prompt exposes no measurable grant control, the
+      executor uses the documented `adb shell pm grant` route, forces a fresh
+      coins-page re-entry and requires the row to clear before recording it
+      (#228). A grant that cannot be obtained is `notification_grant_unavailable`
+      and is not billed as a task attempt.
 
 denied:
   - key: game_play_and_earn
