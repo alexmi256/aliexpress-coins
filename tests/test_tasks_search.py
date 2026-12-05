@@ -29,6 +29,7 @@ from aliexpress_coins.perception.ocr import RapidOcrEngine
 from aliexpress_coins.perception.snapshot import Snapshot, TextBox
 from aliexpress_coins.runner.errors import RunInterrupted
 from aliexpress_coins.runner.state import DailyStateStore
+from aliexpress_coins.tasks.browse import find_task_row
 from aliexpress_coins.tasks.catalogue import TaskCatalogue, load_task_catalogue
 from aliexpress_coins.tasks.discovery import BoostList, DiscoveryRoute, RosterEntry, enumerate_roster
 from aliexpress_coins.tasks.dispatch import DispatchGate
@@ -43,6 +44,7 @@ from aliexpress_coins.tasks.surface import SurfaceRoute, is_search_results
 
 ROOT = Path(__file__).resolve().parents[1]
 STATES = ROOT / 'tests' / 'data' / 'states'
+FLOWS = ROOT / 'tests' / 'data' / 'flows'
 CORPUS_PATH = ROOT / 'specs' / 'popups.yaml'
 CATALOGUE_PATH = ROOT / 'specs' / 'tasks.yaml'
 CAPTURED_AT = datetime(2026, 11, 24, 6, 50, tzinfo=UTC)
@@ -604,7 +606,7 @@ def test_the_captured_landing_replays_two_real_search_rounds(
 
     assert result.outcome is SearchOutcome.COMPLETED
     assert result.queries == SEARCH_QUERIES
-    assert result.verification == 'progress_complete'
+    assert result.verification == 'row_gone'
     assert world.texts == list(SEARCH_QUERIES)
     assert state.count('search_for_what_you_love') == 2
 
@@ -646,13 +648,14 @@ def test_a_two_round_visit_advances_the_badge_and_stops_when_the_row_is_gone(
     result = _run(world, catalogue, corpus, state, entry)
 
     assert result.outcome is SearchOutcome.COMPLETED
-    assert result.verification == 'progress_complete'
+    assert result.verification == 'row_gone'
     assert result.rounds == 2
     assert result.queries == SEARCH_QUERIES
     assert [record.badge_change for record in result.round_records] == ['0/2 -> 1/2', '1/2 -> ?']
     assert result.badge_before_text == '0/2'
     assert result.badge_after_text == '1/2'
-    assert 'expected 2/2' in result.detail
+    assert 'row_gone is completion' in result.detail
+    assert '?/?' not in result.detail
     assert result.recorded is True
     assert result.returned is True
     assert result.completed is True
@@ -728,6 +731,74 @@ def test_an_unreadable_entry_badge_can_complete_on_a_two_of_two_after_round(
     assert state.count('search_for_what_you_love') == 2
 
 
+def test_an_unreadable_entry_counter_is_named_instead_of_an_unknown_expectation(
+    catalogue: TaskCatalogue,
+    corpus: PopupCorpus,
+    tmp_path: Path,
+) -> None:
+    def on_tap(screen: str, label: str | None, _count: int) -> str | None:
+        return 'boost_same' if screen == 'coins' and label == 'earn more' else None
+
+    world = _World(
+        series={
+            'boost_none': (_boost_frame(badge=None),),
+            'landing': (_landing_frame(),),
+            'results': (_results_frame(),),
+            'coins': (_coin_frame(),),
+            'boost_same': (_boost_frame(badge='0/2'),),
+        },
+        transitions={
+            ('boost_none', 'go'): 'landing',
+            ('landing', 'sneakers'): 'results',
+        },
+        on_tap=on_tap,
+    )
+    state = _state(tmp_path)
+
+    result = _run(world, catalogue, corpus, state, _entry(catalogue, world.frame))
+
+    assert result.outcome is SearchOutcome.FAILED
+    assert result.verification == 'counter_unreadable'
+    assert 'no readable counter before' in result.detail
+    assert '?/?' not in result.detail
+    assert result.recorded is False
+    assert state.count('search_for_what_you_love') == 0
+
+
+def test_a_present_row_with_an_unreadable_counter_is_no_change_not_unchanged(
+    catalogue: TaskCatalogue,
+    corpus: PopupCorpus,
+    tmp_path: Path,
+) -> None:
+    def on_tap(screen: str, label: str | None, _count: int) -> str | None:
+        return 'boost_none' if screen == 'coins' and label == 'earn more' else None
+
+    world = _World(
+        series={
+            'boost0': (_boost_frame(badge='0/2'),),
+            'landing': (_landing_frame(),),
+            'results': (_results_frame(),),
+            'coins': (_coin_frame(),),
+            'boost_none': (_boost_frame(badge=None),),
+        },
+        transitions={
+            ('boost0', 'go'): 'landing',
+            ('landing', 'sneakers'): 'results',
+        },
+        on_tap=on_tap,
+    )
+    state = _state(tmp_path)
+
+    result = _run(world, catalogue, corpus, state, _entry(catalogue, world.frame))
+
+    assert result.outcome is SearchOutcome.FAILED
+    assert result.verification == 'no_change'
+    assert 'expected 1/2, saw unreadable' in result.detail
+    assert '?/?' not in result.detail
+    assert result.recorded is False
+    assert state.count('search_for_what_you_love') == 0
+
+
 def test_a_non_advancing_badge_fails_with_expected_vs_observed_and_leaves_state(
     catalogue: TaskCatalogue,
     corpus: PopupCorpus,
@@ -768,7 +839,7 @@ def test_a_non_advancing_badge_fails_with_expected_vs_observed_and_leaves_state(
     assert result.skipped is False
 
 
-def test_a_row_that_disappears_before_the_final_round_is_not_a_completion(
+def test_a_row_that_disappears_after_a_round_is_completed_as_row_gone(
     catalogue: TaskCatalogue,
     corpus: PopupCorpus,
     tmp_path: Path,
@@ -794,10 +865,107 @@ def test_a_row_that_disappears_before_the_final_round_is_not_a_completion(
 
     result = _run(world, catalogue, corpus, state, _entry(catalogue, world.frame))
 
-    assert result.outcome is SearchOutcome.FAILED
-    assert result.verification == 'progress_unchanged'
-    assert 'saw the row gone before the final round' in result.detail
-    assert state.count('search_for_what_you_love') == 0
+    assert result.outcome is SearchOutcome.COMPLETED
+    assert result.verification == 'row_gone'
+    assert 'row_gone is completion' in result.detail
+    assert '?/?' not in result.detail
+    assert result.recorded is True
+    assert state.count('search_for_what_you_love') == 1
+
+
+def test_a_row_gone_after_a_round_completes_with_an_unreadable_entry_counter(
+    catalogue: TaskCatalogue,
+    corpus: PopupCorpus,
+    tmp_path: Path,
+) -> None:
+    """The quoted run: the counter was unreadable, then the row disappeared."""
+
+    def on_tap(screen: str, label: str | None, _count: int) -> str | None:
+        return 'boost_gone' if screen == 'coins' and label == 'earn more' else None
+
+    world = _World(
+        series={
+            'boost_none': (_boost_frame(badge=None),),
+            'landing': (_landing_frame(),),
+            'results': (_results_frame(),),
+            'coins': (_coin_frame(),),
+            'boost_gone': (_boost_frame(with_row=False),),
+        },
+        transitions={
+            ('boost_none', 'go'): 'landing',
+            ('landing', 'sneakers'): 'results',
+        },
+        on_tap=on_tap,
+    )
+    state = _state(tmp_path)
+
+    result = _run(world, catalogue, corpus, state, _entry(catalogue, world.frame))
+
+    assert result.outcome is SearchOutcome.COMPLETED
+    assert result.verification == 'row_gone'
+    assert result.badge_before_text is None
+    assert 'no readable counter before the round' in result.detail
+    assert '?/?' not in result.detail
+    assert result.recorded is True
+    assert state.count('search_for_what_you_love') == 1
+
+
+@pytest.mark.slow
+def test_the_quoted_run_row_gone_after_a_round_is_completed(
+    catalogue: TaskCatalogue,
+    corpus: PopupCorpus,
+    tmp_path: Path,
+) -> None:
+    """Run 20261205T170325Z: the counter was unreadable, then the row went."""
+
+    before = _load_snapshot(FLOWS / 'search_row_issue_234_unreadable_before.png')
+    after = _load_snapshot(FLOWS / 'search_row_issue_234_row_gone.png')
+    assert (
+        find_task_row(
+            before,
+            SEARCH_TITLE,
+            subtitle_patterns=('Search for what you love', 'Earn by using keywords to explore items'),
+        )[2]
+        is None
+    )
+    assert (
+        find_task_row(
+            after,
+            SEARCH_TITLE,
+            subtitle_patterns=('Search for what you love', 'Earn by using keywords to explore items'),
+        )[0]
+        is None
+    )
+
+    def on_tap(screen: str, label: str | None, _count: int) -> str | None:
+        return 'boost_gone' if screen == 'coins' and label == 'earn more' else None
+
+    world = _World(
+        series={
+            'boost_before': (before,),
+            'landing': (_landing_frame(),),
+            'results': (_results_frame(),),
+            'coins': (_coin_frame(),),
+            'boost_gone': (after,),
+        },
+        transitions={
+            ('boost_before', 'go'): 'landing',
+            ('landing', 'sneakers'): 'results',
+        },
+        on_tap=on_tap,
+    )
+    state = _state(tmp_path)
+
+    result = _run(world, catalogue, corpus, state, _entry(catalogue, world.frame))
+
+    assert result.outcome is SearchOutcome.COMPLETED
+    assert result.verification == 'row_gone'
+    assert result.badge_before_text is None
+    assert 'gone from the populated boost list' in result.detail
+    assert 'no readable counter before the round' in result.detail
+    assert '?/?' not in result.detail
+    assert result.recorded is True
+    assert state.count('search_for_what_you_love') == 1
 
 
 def test_a_row_absent_on_the_inline_coin_page_is_not_trusted_as_completion(
@@ -827,8 +995,10 @@ def test_a_row_absent_on_the_inline_coin_page_is_not_trusted_as_completion(
     result = _run(world, catalogue, corpus, state, _entry(catalogue, world.frame))
 
     assert result.outcome is SearchOutcome.FAILED
-    assert result.verification == 'progress_unchanged'
-    assert 'saw the row gone before the final round' in result.detail
+    assert result.verification == 'no_observation'
+    assert 'cannot prove it is gone' in result.detail
+    assert result.recorded is False
+    assert state.count('search_for_what_you_love') == 0
 
 
 def test_a_transient_blank_final_frame_does_not_prove_the_row_is_gone(
@@ -868,8 +1038,9 @@ def test_a_transient_blank_final_frame_does_not_prove_the_row_is_gone(
     result = _run(world, catalogue, corpus, state, _entry(catalogue, world.frame))
 
     assert result.outcome is SearchOutcome.FAILED
-    assert result.verification == 'progress_unchanged'
-    assert 'saw the row gone before the final round' in result.detail
+    assert result.verification == 'no_observation'
+    assert 'cannot prove it is gone' in result.detail
+    assert result.recorded is False
     assert state.count('search_for_what_you_love') == 0
 
 
@@ -1446,14 +1617,20 @@ def test_the_executor_skips_a_vanished_row(
     corpus: PopupCorpus,
     tmp_path: Path,
 ) -> None:
+    state = _state(tmp_path)
     world = _World({'boost0': (_boost_frame(with_row=False),)}, {})
     entry = _entry(catalogue, _boost_frame())
 
-    result = _run(world, catalogue, corpus, _state(tmp_path), entry)
+    result = _run(world, catalogue, corpus, state, entry)
 
+    # A row that was already gone before this visit acted is withdrawn, not
+    # completed: it belongs to the #181/#199 stale-roster accounting.
     assert result.outcome is SearchOutcome.SKIPPED
     assert result.verification == 'row_vanished'
+    assert result.completed is False
     assert result.recorded is False
+    assert result.rounds == 0
+    assert state.count('search_for_what_you_love') == 0
 
 
 def test_the_executor_skips_a_row_whose_badge_has_no_rounds_left(
