@@ -1733,7 +1733,7 @@ def test_a_system_dialog_at_entry_is_handled_before_the_row_is_tapped(
 
 
 @pytest.mark.slow
-def test_an_entry_prompt_grant_is_probed_and_recorded_when_no_row_remains(
+def test_an_entry_prompt_grant_is_proven_by_the_row_after_reentry(
     catalogue: TaskCatalogue,
     corpus: PopupCorpus,
     tmp_path: Path,
@@ -1746,8 +1746,12 @@ def test_an_entry_prompt_grant_is_probed_and_recorded_when_no_row_remains(
         _box("Don't allow", 540, 1080, 660, 1115),
     )
     world = _World(
-        {'entry_dialog': (overlaying,), 'coins': (_coins_frame(),)},
-        {('entry_dialog', 'Allow'): 'coins'},
+        {
+            'entry_dialog': (overlaying,),
+            'coins': (_coins_frame(),),
+            'boost_done': (_boost_frame(row=False),),
+        },
+        {('entry_dialog', 'Allow'): 'coins', ('coins', 'Earn more >'): 'boost_done'},
         start='entry_dialog',
     )
     state = _state(tmp_path)
@@ -1762,7 +1766,7 @@ def test_an_entry_prompt_grant_is_probed_and_recorded_when_no_row_remains(
     )
 
     assert result.outcome is NotificationOutcome.COMPLETED
-    assert result.verification == 'permission_granted'
+    assert result.verification == 'row_gone'
     assert [tap.label for tap in result.taps] == ['Allow']
     assert result.recorded is True
     assert state.count('notifications') == 1
@@ -1979,7 +1983,7 @@ def test_an_entry_prompt_grant_without_a_probe_still_reports_what_it_saw(
 
 
 @pytest.mark.slow
-def test_an_entry_prompt_grant_keeps_the_grant_when_the_return_fails(
+def test_an_entry_prompt_grant_is_not_complete_when_the_return_fails(
     catalogue: TaskCatalogue,
     corpus: PopupCorpus,
     tmp_path: Path,
@@ -1994,18 +1998,21 @@ def test_an_entry_prompt_grant_keeps_the_grant_when_the_return_fails(
         start='entry_dialog',
         fail_navigation=True,
     )
+    state = _state(tmp_path)
     readings = iter(('ignore', 'allow'))
 
     result = _run(
         world,
         catalogue,
         corpus,
-        _state(tmp_path),
+        state,
         permission_probe=lambda: next(readings, 'allow'),
     )
 
-    assert result.outcome is NotificationOutcome.COMPLETED
-    assert result.verification == 'permission_granted'
+    assert result.outcome is NotificationOutcome.FAILED
+    assert result.verification == 'return_failed'
+    assert result.recorded is False
+    assert state.count('notifications') == 0
     assert result.returned is False
     assert result.detail.endswith('the shortcut route did not prove the coins page')
 

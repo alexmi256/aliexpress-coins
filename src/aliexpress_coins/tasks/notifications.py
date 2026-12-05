@@ -895,7 +895,7 @@ def run_notifications_task(
             and permission_after.granted
             and (permission_before is None or not permission_before.granted)
         ):
-            return _finish_permission_granted(
+            return _finish_verified_grant(
                 controller,
                 capture,
                 sweep_corpus,
@@ -910,6 +910,7 @@ def run_notifications_task(
                 dismissals=dismissals,
                 route=route,
                 templates=templates,
+                load_timeout=load_timeout,
                 return_timeout=return_timeout,
                 return_interval=return_interval,
                 return_attempts=return_attempts,
@@ -919,6 +920,8 @@ def run_notifications_task(
                 logger=log,
                 permission_before=permission_before,
                 permission_after=permission_after,
+                grant_route='dialog',
+                grant_detail='runtime dialog Allow',
                 notification_screen=final_screen,
                 classification=final_classification,
                 dialog_appeared=dialog_appeared,
@@ -2093,6 +2096,73 @@ def _finish_grant_via_adb(
             ),
         )
 
+    return _finish_verified_grant(
+        controller,
+        capture,
+        corpus,
+        navigate,
+        state,
+        spec,
+        entry,
+        done_before,
+        limit,
+        current=current,
+        taps=taps,
+        dismissals=dismissals,
+        route=route,
+        templates=templates,
+        load_timeout=load_timeout,
+        return_timeout=return_timeout,
+        return_interval=return_interval,
+        return_attempts=return_attempts,
+        settle=settle,
+        clock=clock,
+        sleep=sleep,
+        logger=logger,
+        permission_before=permission_before,
+        permission_after=permission_after,
+        grant_route='adb',
+        grant_detail=grant.raw,
+        notification_screen=notification_screen,
+        classification=classification,
+        dialog_appeared=dialog_appeared,
+    )
+
+
+def _finish_verified_grant(
+    controller: Controller,
+    capture: CaptureSource,
+    corpus: PopupCorpus,
+    navigate: RouteFirer,
+    state: DailyStateStore,
+    spec: AllowedTaskSpec,
+    entry: RosterEntry,
+    done_before: int,
+    limit: int,
+    *,
+    current: Snapshot,
+    taps: Sequence[TapRecord],
+    dismissals: Sequence[DismissReport],
+    route: SurfaceRoute,
+    templates: TemplateStore | None,
+    load_timeout: float,
+    return_timeout: float,
+    return_interval: float,
+    return_attempts: int,
+    settle: float,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+    logger: logging.Logger,
+    permission_before: PermissionReading | None,
+    permission_after: PermissionReading,
+    grant_route: str,
+    grant_detail: str | None,
+    notification_screen: NotificationScreen | None,
+    classification: Classification | None,
+    dialog_appeared: bool,
+) -> NotificationResult:
+    """Prove a grant on a fresh re-entry and the row it was meant to clear."""
+    local_dismissals = dismissals
     return_state = return_to_coins_page(
         controller,
         capture,
@@ -2111,10 +2181,37 @@ def _finish_grant_via_adb(
         logger=logger,
     )
     if not return_state.returned:
-        return failed(
+        return _finish_failed(
+            controller,
+            capture,
+            corpus,
+            navigate,
+            spec,
+            entry,
+            done_before,
+            limit,
             verification='grant_not_observed',
-            detail='the adb grant took but the forced shortcut re-entry did not prove the coins page',
+            detail=f'the {grant_route} grant took but the forced shortcut re-entry did not prove the coins page',
+            taps=taps,
+            dismissals=local_dismissals,
             return_state=return_state,
+            route=route,
+            templates=templates,
+            return_timeout=return_timeout,
+            return_interval=return_interval,
+            return_attempts=return_attempts,
+            settle=settle,
+            clock=clock,
+            sleep=sleep,
+            logger=logger,
+            permission_before=permission_before,
+            permission_after=permission_after,
+            notification_screen=notification_screen,
+            classification=classification,
+            dialog_appeared=dialog_appeared,
+            grant_route=grant_route,
+            grant_detail=grant_detail,
+            stop='grant_not_observed',
         )
 
     verdict, verify_dismiss, verify_return = _verify_row(
@@ -2139,12 +2236,39 @@ def _finish_grant_via_adb(
     )
     final_return = verify_return if verify_return is not None else return_state
     if verify_dismiss is not None:
-        dismissals = (*dismissals, verify_dismiss)
+        local_dismissals = (*local_dismissals, verify_dismiss)
     if not verdict.decisive:
-        return failed(
+        return _finish_failed(
+            controller,
+            capture,
+            corpus,
+            navigate,
+            spec,
+            entry,
+            done_before,
+            limit,
             verification='grant_not_observed',
-            detail=f'the adb grant took but the row did not clear after re-entry: {verdict.detail}',
+            detail=f'the {grant_route} grant took but the row did not clear after re-entry: {verdict.detail}',
+            taps=taps,
+            dismissals=local_dismissals,
             return_state=final_return,
+            route=route,
+            templates=templates,
+            return_timeout=return_timeout,
+            return_interval=return_interval,
+            return_attempts=return_attempts,
+            settle=settle,
+            clock=clock,
+            sleep=sleep,
+            logger=logger,
+            permission_before=permission_before,
+            permission_after=permission_after,
+            notification_screen=notification_screen,
+            classification=classification,
+            dialog_appeared=dialog_appeared,
+            grant_route=grant_route,
+            grant_detail=grant_detail,
+            stop='grant_not_observed',
         )
 
     state.record(spec.key)
@@ -2153,12 +2277,12 @@ def _finish_grant_via_adb(
         entry.title,
         NotificationOutcome.COMPLETED,
         verification=verdict.status,
-        detail=f'the app re-read the adb notification grant on re-entry; {verdict.detail}',
+        detail=f'the app re-read the {grant_route} notification grant on re-entry; {verdict.detail}',
         limit=limit,
         done_before=done_before,
         done_after=state.count(spec.key),
         taps=taps,
-        dismissals=dismissals,
+        dismissals=local_dismissals,
         return_state=final_return,
         recorded=True,
         dialog_appeared=dialog_appeared,
@@ -2166,80 +2290,8 @@ def _finish_grant_via_adb(
         screen=None if notification_screen is None else notification_screen.value,
         permission_before=permission_before,
         permission_after=permission_after,
-        grant_route='adb',
-        grant_detail=grant.raw,
-        logger=logger,
-    )
-
-
-def _finish_permission_granted(
-    controller: Controller,
-    capture: CaptureSource,
-    corpus: PopupCorpus,
-    navigate: RouteFirer,
-    state: DailyStateStore,
-    spec: AllowedTaskSpec,
-    entry: RosterEntry,
-    done_before: int,
-    limit: int,
-    *,
-    current: Snapshot,
-    taps: Sequence[TapRecord],
-    dismissals: Sequence[DismissReport],
-    route: SurfaceRoute,
-    templates: TemplateStore | None,
-    return_timeout: float,
-    return_interval: float,
-    return_attempts: int,
-    settle: float,
-    clock: Callable[[], float],
-    sleep: Callable[[float], None],
-    logger: logging.Logger,
-    permission_before: PermissionReading | None,
-    permission_after: PermissionReading,
-    notification_screen: NotificationScreen | None,
-    classification: Classification | None,
-    dialog_appeared: bool,
-) -> NotificationResult:
-    """Record a grant proved by the probe after an entry prompt."""
-    return_state = return_to_coins_page(
-        controller,
-        capture,
-        corpus,
-        navigate,
-        snapshot=current if _on_coin_page(current) else None,
-        templates=templates,
-        route=route,
-        timeout=return_timeout,
-        interval=return_interval,
-        attempts=return_attempts,
-        settle=settle,
-        clock=clock,
-        sleep=sleep,
-        logger=logger,
-    )
-    state.record(spec.key)
-    detail = 'the notification permission probe reports the permission as granted'
-    if not return_state.returned:
-        detail = f'{detail}; the shortcut route did not prove the coins page'
-    return _terminal(
-        spec,
-        entry.title,
-        NotificationOutcome.COMPLETED,
-        verification='permission_granted',
-        detail=detail,
-        limit=limit,
-        done_before=done_before,
-        done_after=state.count(spec.key),
-        taps=taps,
-        dismissals=dismissals,
-        return_state=return_state,
-        recorded=True,
-        dialog_appeared=dialog_appeared,
-        classification=None if classification is None else classification.state.value,
-        screen=None if notification_screen is None else notification_screen.value,
-        permission_before=permission_before,
-        permission_after=permission_after,
+        grant_route=grant_route,
+        grant_detail=grant_detail,
         logger=logger,
     )
 
