@@ -614,3 +614,51 @@ def test_a_run_selects_the_live_notification_row_and_records_its_credit(
     assert [task.key for task in report.tasks] == ['notifications']
     assert report.tasks[0].completed is True
     assert context.state.count('notifications') == 1
+
+
+@pytest.mark.parametrize(
+    'copy',
+    [
+        'Tap 3 items on this page Turn  on notifications',
+        'Tap 3 items on this page, Turn on notifications!',
+    ],
+)
+def test_embedded_title_variants_still_withhold_the_shared_control(
+    copy: str,
+    catalogue: TaskCatalogue,
+) -> None:
+    frame = _snapshot(
+        _box('Earn more coins', 100, 10, 500, 40),
+        _box('Browse surprise items', 80, 1100, 700, 1140),
+        _box(copy, 80, 1150, 700, 1190),
+        _box('GD', 980, 1181, 1040, 1211),
+    )
+
+    roster = enumerate_roster(frame, catalogue, route=DiscoveryRoute.BOOST)
+
+    assert roster.entries[0].title == 'Browse surprise items'
+    assert roster.entries[0].action is None
+    assert roster.entries[0].dispatchable is False
+    assert roster.split_failures[0].title == 'Turn on notifications'
+    assert roster.split_failures[0].recovered is False
+
+
+@pytest.mark.parametrize('title', ['Place an order on this page', 'Water to win a US $0.10 prize'])
+def test_a_refused_unreadable_card_is_not_a_fatal_parse_failure(
+    title: str,
+    tmp_path: Path,
+    catalogue: TaskCatalogue,
+) -> None:
+    frame = _snapshot(_box(title, 80, 1100, 700, 1140))
+    roster = enumerate_roster(frame, catalogue, route=DiscoveryRoute.BOOST)
+    context = _context(
+        tmp_path,
+        capture=_Capture(frame, _coin_frame()),
+        catalogue=catalogue,
+        corpus=load_popup_corpus(ROOT / 'specs' / 'popups.yaml'),
+    )
+
+    card = roster.unreadable_cards[0]
+    assert card.key in {'spending_order', 'currency_water'}
+    assert card.allowed is False
+    assert engine._unbound_parse_detail(roster, context.state, settled=set(), blocked=set(), blacklisted={}) is None

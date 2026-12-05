@@ -28,6 +28,7 @@ import logging
 import os
 import re
 import time
+import unicodedata
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -398,6 +399,7 @@ class UnreadableCard:
 
     title: str
     key: str | None = None
+    allowed: bool = True
     card_box: Rect | None = None
     surface: str | None = None
     crop: str | None = None
@@ -3016,6 +3018,7 @@ def enumerate_roster(
                         UnreadableCard(
                             title=found[0],
                             key=found[2].rule,
+                            allowed=found[2].allowed,
                             card_box=_card_rect(row.boxes, snapshot),
                             frame=snapshot,
                         ),
@@ -3025,12 +3028,14 @@ def enumerate_roster(
                     # still a partly read card, not an absent one (#189).
                     prefix = _prefix_known_title(row)
                     if prefix is not None:
+                        prefix_decision = catalogue.decide(prefix)
                         card_failure_titles.append(prefix)
-                        card_failure_keys.append(catalogue.decide(prefix).rule)
+                        card_failure_keys.append(prefix_decision.rule)
                         unreadable_cards.append(
                             UnreadableCard(
                                 title=prefix,
-                                key=catalogue.decide(prefix).rule,
+                                key=prefix_decision.rule,
+                                allowed=prefix_decision.allowed,
                                 card_box=_card_rect(row.boxes, snapshot),
                                 frame=snapshot,
                             ),
@@ -4607,8 +4612,10 @@ def _title_phrase_is_title_case(text: str, title: str) -> bool:
     notifications``, ``Prize Land``), so requiring the matched phrase to start
     with a capital separates the two without lowering the split guard.
     """
-    pattern = re.compile(rf'(?<!\w){re.escape(title)}(?!\w)', re.IGNORECASE)
-    return any(match.group()[:1].isupper() for match in pattern.finditer(text))
+    normalized_text = ' '.join(unicodedata.normalize('NFKC', text).split())
+    normalized_title = ' '.join(unicodedata.normalize('NFKC', title).split())
+    pattern = re.compile(rf'(?<!\w){re.escape(normalized_title)}(?!\w)', re.IGNORECASE)
+    return any(match.group()[:1].isupper() for match in pattern.finditer(normalized_text))
 
 
 def _known_title_in_text(text: str, *, exclude: str | None = None, embedded: bool = False) -> str | None:

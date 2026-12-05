@@ -4192,6 +4192,10 @@ def _unbound_parse_detail(
         label = action.title or action.row or action.action.text
         problems.append(f'a visible {action.action.text!r} control on {label!r} was not bound to a row')
     for card in roster.unreadable_cards:
+        if not card.allowed:
+            # A refused card is not work. Its unreadable structure is still
+            # reported with the roster, but it cannot make the run fail.
+            continue
         if card.key is not None and (card.key in settled or card.key in blocked or card.key in blacklisted):
             continue
         problems.append(f'{card.title!r} had no readable card structure')
