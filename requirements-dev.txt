@@ -16,4 +16,4 @@ types-PyYAML==6.0.12.20261122
 # Test runner and coverage ratchet.
 pytest==9.2.0
 pytest-cov==7.1.0
-coverage==7.17.5
+coverage==7.18.0
