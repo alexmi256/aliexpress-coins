@@ -493,9 +493,26 @@ flows:
         fixture: tests/data/popups/push_permission_prompt.png
         notes: >-
           Two layouts (bottom sheet with `No thanks`, full-height page with a
-          drawn ✕). This is the app's pre-prompt; it is not what the coins row
-          produced on 2026-11-20. `Enable all notifications` is a transition,
-          not a dismissal.
+          drawn ✕). This is the legacy app pre-prompt; it is not what the coins
+          row produced on 2026-11-20. `Enable all notifications` is a
+          transition, not a dismissal.
+
+      - key: restyled_app_prompt
+        status: reproduced
+        surfaces: [app_prompt]
+        identify:
+          - "Don't miss out on coins"
+          - Enable push notifications to collect your coins daily
+        control: none
+        fixture: tests/data/flows/notifications_issue_228_app_prompt.png
+        notes: >-
+          The 2026-12-04 restyled pre-prompt opened by the `Enable notifications`
+          row. The visible CTA is clipped behind the navigation bar and opens
+          app-info settings; the real `Enable all notifications` node has zero
+          bounds. There is no measured on-screen grant control, so the
+          executor uses the documented `adb shell pm grant
+          com.alibaba.aliexpresshd android.permission.POST_NOTIFICATIONS` route
+          and then proves completion by a forced shortcut re-entry (#228).
 
       - key: system_dialog
         status: prior
@@ -512,8 +529,9 @@ flows:
           #28 notifications executor handles this dialog itself and grants via
           `Allow`; a dialog with only a denial path records `permission_denied`.
           The generic popup corpus still closes the dialog with `Don't allow`
-          because it must never grant on behalf of another task. The row's
-          reward does not require the permission (see entry).
+          because it must never grant on behalf of another task. On the
+          2026-12-04 restyled row the +5 credit requires the permission; the
+          older 2026-11-20 row credited without it (see entry and #228).
 
       - key: os_settings
         status: reproduced
@@ -572,9 +590,9 @@ flows:
         notes: >-
           A denial must leave the run intact: the corpus rule says `Don't
           allow` closes both layers with the app underneath still usable. The
-          executor should then continue; the row may remain unclaimed (it paid
-          on tap in the 2026-11-20 observation, so treat the reward as
-          best-effort, not permission-gated).
+          executor should then continue and leave the row unclaimed; on the
+          2026-12-04 restyled layout the +5 requires the permission, unlike the
+          2026-11-20 observation (#228).
 
     transitions:
       - from: entry_row
@@ -588,13 +606,24 @@ flows:
       - from: entry_row
         action: tap GO
         to: app_prompt
-        condition: the app chooses to show its pre-prompt instead
+        condition: the app chooses to show its legacy pre-prompt instead
         status: unobserved_from_this_row
         verify: Receive timely notifications is present
+      - from: entry_row
+        action: tap GO
+        to: restyled_app_prompt
+        condition: the 2026-12-04 app shows its restyled pre-prompt instead
+        status: reproduced
+        verify: "Don't miss out on coins is present and no system dialog is shown"
       - from: app_prompt
         action: tap Enable all notifications
         to: system_dialog
         verify: Allow AliExpress to send you notifications? is present
+      - from: restyled_app_prompt
+        action: run the documented adb pm grant, then force a shortcut re-entry
+        to: entry_row
+        verify: the row is gone or carries its completed control, and the balance moved +5
+        note: there is no measured on-screen grant control in this variant (#228)
       - from: app_prompt
         action: "tap No thanks (or the drawn ✕)"
         to: after_denial

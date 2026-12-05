@@ -480,10 +480,30 @@ point the exact allow pattern replaces the inference for that family.
   shortcut reload produced the grey skeleton then the coin page with the row still at `1/2`. The
   executor now accepts a structurally valid scrolled return, restores its top and proves the
   surprise header before reading the counter, with the shortcut/boost route as the fallback (#164).
-- **`Turn on notifications` 🟡:** paid +1 on 2026-11-20 with no dialog and `POST_NOTIFICATION: ignore`
-  unchanged. App settings' toggle deep-links to OS settings (no runtime dialog). The executor
-  handles all four outcomes: immediate credit, app pre-prompt, runtime dialog (`Allow` / `Don't allow`),
-  and OS settings redirect (`routed_to_settings`, stops without toggling).
+- **`Turn on notifications` / `Enable notifications` ✅ (#228, 2026-12-04 layout):** the older
+  behaviour paid +1 on 2026-11-20 with no dialog and `POST_NOTIFICATION: ignore` unchanged. On the
+  2026-12-04 restyled row the credit now requires the permission, and run `20261205T015450Z`
+  ended `task_unverified` / `no_change` after 110.4 s. The captured post-`GO` frame
+  ([`tests/data/flows/notifications_issue_228_app_prompt.png`](../tests/data/flows/notifications_issue_228_app_prompt.png))
+  shows why: the row opened the app's own half-screen pre-prompt (`Don't miss out on coins` /
+  `Enable push notifications to collect your coins daily`), not the Android
+  `POST_NOTIFICATIONS` dialog. Its visible CTA is clipped behind the navigation bar and opens
+  the app-info settings page; the real `Enable all notifications` node is present in the view tree
+  with zero bounds. There is therefore no measured on-screen grant control to tap on this variant.
+  **The executor uses the documented `adb shell pm grant com.alibaba.aliexpresshd
+  android.permission.POST_NOTIFICATIONS` route** for that dead end (and only when the probe says the
+  permission is still denied), never a guessed tap and never the OS settings switch. It then
+  forces a fresh shortcut re-entry and requires the coins row to be gone/claimed; the probe alone
+  is supporting evidence, not completion. Measured live ordering at `2026-12-05T02:05Z`: the grant
+  moved `dumpsys package` from `POST_NOTIFICATIONS: granted=false` to `granted=true`; the app was
+  then re-entered through the coins page, showed `Now you're all set!`, cleared the row and moved
+  the balance `343 -> 348 (+5)`. Revoking the permission afterwards did not re-offer that day's
+  row, so the re-entry is what the app uses to re-read the grant. The app therefore re-reads the
+  permission on page entry. If the grant command fails or the probe still reads `ignore`, the run records the
+  named non-retryable `notification_grant_unavailable` cause; the row is not retried and consumes
+  no attempt for the night. The legacy destinations still work: immediate credit, the old
+  `Receive timely notifications` pre-prompt, the runtime dialog (`Allow` / `Don't allow`), and OS
+  settings redirect (`routed_to_settings`, stops without toggling).
 - **`Search for what you love` ✅ (2026-11-25, issue #142):** the row starts at `0/2`; its `GO`
   opens a landing with a search field, an account-specific `Search history` section and a
   server-rendered `Discover more` grid ✅. Landing alone does not advance the badge ✅.

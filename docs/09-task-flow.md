@@ -653,24 +653,36 @@ package-wide (`cmd shortcut clear-shortcuts`) because Android exposes no per-pin
 
 ### 2.10 `notifications`
 
-Four measured destinations: immediate credit (no dialog), app pre-prompt, Android runtime dialog,
-and OS settings redirect (`tasks/notifications.py:1-35`, `512-1167`). `Allow` is the intended
-control; a denial is a recorded terminal outcome, not a crash. An OS settings redirect is
-`routed_to_settings` and stops without flipping the switch.
+The row has measured destinations for immediate credit (no dialog), the app pre-prompt, the Android
+runtime dialog, an OS settings redirect, and - on the 2026-12-04 restyled prompt - a documented adb
+grant followed by a forced re-entry (`tasks/notifications.py`). `Allow` is the intended control when
+the runtime dialog exists; a denial is a recorded terminal outcome, not a crash. An OS settings
+redirect is `routed_to_settings` and stops without flipping the switch.
+
+The restyled `Don't miss out on coins` / `Enable push notifications to collect your coins daily`
+pre-prompt has no measurable grant control: its CTA is clipped and opens app-info settings, and the
+real `Enable all notifications` node has zero bounds. The executor therefore calls
+`adb shell pm grant com.alibaba.aliexpresshd android.permission.POST_NOTIFICATIONS` only for that
+dead end (and only when the probe still reads denied), then fires the shortcut again and requires
+the row to be gone or claimed on the fresh boost read. The dialog closing or the probe alone never
+proves completion. A failed grant is the named `notification_grant_unavailable`; the attempt is
+refunded and the row is blocked for this run, not blacklisted.
 
 ```mermaid
 stateDiagram-v2
-    state "Daily limit + permission probe before capture (notifications.py:552-588)" as Idle
-    state "Classify entry screen (notifications.py:589-610)" as Classify
-    state "Row GO; no dialog -> immediate credit (notifications.py:802-868)" as Tap
-    state "App pre-prompt: Enable all notifications (notifications.py:1253-1309)" as AppPrompt
-    state "System dialog: Allow or Don't allow (notifications.py:1210-1251)" as Dialog
-    state "OS settings: stop without toggling (notifications.py:640-668, 1311-1312)" as Settings
-    state "Verify row / permission probe (notifications.py:929-1068)" as Verify
-    state "Completed: row evidence or permission_granted (notifications.py:1035-1068)" as Done
-    state "Skipped: daily_limit; no capture, no dialog (notifications.py:556-568)" as Skipped
-    state "Terminal: permission_denied / routed_to_settings (notifications.py:640-668, 700-729, 897-927, 999-1033)" as Terminal
-    state "Failed: grant_not_observed / no_change / return_failed (notifications.py:969-1099)" as Failed
+    state "Daily limit + permission probe before capture" as Idle
+    state "Classify entry screen" as Classify
+    state "Row GO; no dialog -> immediate credit" as Tap
+    state "App pre-prompt: old Enable all, or restyled dead end" as AppPrompt
+    state "System dialog: Allow or Don't allow" as Dialog
+    state "adb pm grant POST_NOTIFICATIONS" as Grant
+    state "Forced shortcut re-entry; read the row again" as Reenter
+    state "OS settings: stop without toggling" as Settings
+    state "Verify row / permission probe" as Verify
+    state "Completed: row evidence after re-entry" as Done
+    state "Skipped: daily_limit; no capture, no dialog" as Skipped
+    state "Terminal: permission_denied / routed_to_settings" as Terminal
+    state "Failed: notification_grant_unavailable / grant_not_observed / no_change" as Failed
     [*] --> Idle
     Idle --> Skipped : daily_limit
     Idle --> Classify : under limit
@@ -678,27 +690,34 @@ stateDiagram-v2
     Classify --> AppPrompt : pre-prompt already visible
     Classify --> Dialog : system dialog already visible
     Classify --> Tap : task surface
-    Tap --> AppPrompt : pre-prompt
+    Tap --> AppPrompt : restyled pre-prompt
     Tap --> Dialog : runtime dialog
     Tap --> Settings : settings redirect
     Tap --> Verify : no dialog / direct credit
-    AppPrompt --> Dialog : Enable all tapped
+    AppPrompt --> Dialog : legacy Enable all tapped
+    AppPrompt --> Grant : restyled prompt has no measured control
     AppPrompt --> Terminal : deny
-    Dialog --> Verify : Allow tapped
+    Dialog --> Verify : Allow tapped and confirmed
+    Dialog --> Grant : grant did not take, adb available
     Dialog --> Terminal : denied
-    Dialog --> Failed : grant did not take (grant_not_observed)
+    Grant --> Reenter : probe reads granted
+    Grant --> Failed : pm grant failed / probe still denied
+    Reenter --> Done : row gone or claimed
+    Reenter --> Failed : row still present
     Settings --> Terminal : routed_to_settings
     Verify --> Done : row or permission proves it
     Verify --> Failed : grant_not_observed / no change
     Done --> [*]
     Skipped --> [*] : daily limit, row untouched
     Terminal --> [*] : terminal, recorded
-    Failed --> [*] : task_unverified
+    Failed --> [*] : named cause, no blind retry
 ```
 
-⬜ No selected run dispatched `notifications`; the machine is inferred from code and the fixture
-flows. The operator-visible outcomes are the four measured destinations in `docs/05-app-knowledge.md`
-§5.
+✅ The restyled dead end is measured: run `20261205T015450Z` showed no runtime dialog, and the
+#228 frame is `tests/data/flows/notifications_issue_228_app_prompt.png`. After the documented grant
+and a fresh re-entry the row cleared and the balance moved `343 -> 348`; `dumpsys package` showed
+`POST_NOTIFICATIONS: granted=true`. A failed grant is `notification_grant_unavailable` and is not
+billed to the family (see §3.1).
 
 ### 2.11 `coins_widget` (synthesised visit; the row has no executor)
 
@@ -885,15 +904,15 @@ row with no bindable action is the same parse failure; it never spends the two n
 
 ### 3.1 Failure codes — complete against `FailureCode`
 
-**Completeness check.** The enum at `runner/failures.py:103-123` has **18** members and
-`FAILURE_TABLE` at `137-283` has **18** entries. I listed the enum members with
+**Completeness check.** The enum at `runner/failures.py` has **19** members and
+`FAILURE_TABLE` has **19** entries. I listed the enum members with
 
 ```sh
 grep -E "^    [A-Z_]+ = '" src/aliexpress_coins/runner/failures.py
 ```
 
-and diffed that set against the first column below; the result was `18 matched, 0 missing, 0 extra`. The
-runbook's own `tests/test_docs.py:243-249` performs the same set comparison for §10, so a renamed
+and diffed that set against the first column below; the result was `19 matched, 0 missing, 0 extra`. The
+runbook's own `tests/test_docs.py` performs the same set comparison for §10, so a renamed
 or added code fails the gate even if this table is forgotten. `surface_incomplete` is in the enum
 but the runbook table it is checked against is the operator's; this table adds the engine path.
 
@@ -915,6 +934,7 @@ decision (no `Night:` record), **open** means the task/day stays claimable for a
 | `surface_incomplete` | destination page never rendered after GO; skeleton/loading only | no attempt billed (refunded), row remains claimable; night stays open (#202) | open — day is not complete | spec `runner/failures.py:210-217`; browse `tasks/browse.py:1524-1561`; refund `runner/engine.py:1660-1670`; task mapping `3757-3758` |
 | `action_unbound` | a visible `GO` has no row, an allowed row has no bindable control, or a recognised title has no readable card; crops are written under `shots/` | stop with the parse failure before another idle sweep; no tap is issued (#226) | yes — no night decision; the card must be re-read | spec `runner/failures.py:218-225`; check `runner/engine.py:4149-4194`; evidence `runner/engine.py:5780-5845`; discovery `tasks/discovery.py:1132-1172` |
 | `popup_unclosable` | a modal cannot be closed without guessing at a tap | no retry; abort immediately (never tap a guess) | yes — run stops | spec `runner/failures.py:226-233`; raise `control/popups.py:593`; route re-raise `runner/engine.py:2679-2683` |
+| `notification_grant_unavailable` | the restyled notification prompt has no measurable grant control, and the documented adb `pm grant` failed or the probe still read denied (#228) | no retry; refund the dispatch attempt, block the row for this run and leave it claimable for a later day; never blacklist it for our tooling | open — no night decision; the row is not billed | spec `runner/failures.py`; executor `tasks/notifications.py::_finish_grant_via_adb`; mapping `runner/engine.py::_from_executor`; refund `runner/engine.py::_page_did_not_load` |
 | `task_unverified` | task did not prove completion (badge/row/result/balance) | task retry ×1 only when no tap was issued; reset-and-re-read before retry; otherwise report and keep claimable | open if still claimable; blacklist if attempts exhausted | spec `runner/failures.py:226-233`; engine retry `runner/engine.py:1763-1806`; `_night_record` `4507-4519` |
 | `unexpected_screen` | same unrecognised screen three times; recovery cannot reach coins page | task fails on third sighting; task-level return first, run abort only if recovery fails | yes if recovery fails; task otherwise open | spec `runner/failures.py:234-241`; guard `runner/safety.py:81, 433`; engine `runner/engine.py:3514-3587` |
 | `dangerous_control` | short buy/checkout/cart/redeem caption in the task content area while a task is running; the fixed bottom-navigation band (`Home · Shop · BUY · Cart · Account`) is excluded by place (#217) | abort before tap; safety guard disarms | yes — run stops | spec `runner/failures.py:242-250`; guard `runner/safety.py:402, 603-746` |
@@ -969,9 +989,9 @@ decision (no `Night:` record), **open** means the task/day stays claimable for a
    `failed` with `Night: open`; the report status describes the walk, while `_night_record()`
    decides the day (`runner/engine.py:4471-4521`). Operators should read both lines.
 5. **The failure-code and executor counts were stale.** `README.md` said "one of 16 typed failure
-   codes" and `docs/02` said "the six task executors". The enum has 17
-   (`runner/failures.py:103-122`) and `DISPATCH_TABLE` has seven
-   (`runner/engine.py:631-659`: sign-in, quiz, browse, browse-and-wait, item-tap, shortcut visit,
+   codes" and `docs/02` said "the six task executors". The enum now has 19
+   (`runner/failures.py`, including `notification_grant_unavailable` from #228) and `DISPATCH_TABLE`
+   has seven (`runner/engine.py`: sign-in, quiz, browse, browse-and-wait, item-tap, shortcut visit,
    notification). Both sentences are corrected in this change.
 6. **The #178 day-boundary reload is skipped on a dirty start.** The guard at
    `runner/engine.py:1168-1170` tests `start_frame`, which is captured **before**

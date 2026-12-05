@@ -282,7 +282,7 @@ so perception is **screenshot → RapidOCR → `TextBox[]`**. Row pairing uses f
 tolerances (`2.25 × median` box height), scrolling is search-based, popup close glyphs scale from
 frame width, and last-resort popup fallbacks are keyed by `doctor`'s geometry profile id. Every
 dispatched row crosses `DispatchGate`, concurrent runs coordinate on `state/run.lock`, and every
-error maps to one of 17 typed failure codes with an explicit retry policy (`stage ×1`, `task ×1`
+error maps to one of 19 typed failure codes with an explicit retry policy (`stage ×1`, `task ×1`
 only when `acted=False`, or `none`).
 
 | document | contents |

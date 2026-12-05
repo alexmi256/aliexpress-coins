@@ -126,7 +126,13 @@ from aliexpress_coins.tasks.dispatch import (
     authorization_of,
 )
 from aliexpress_coins.tasks.families import FamilyEvidence
-from aliexpress_coins.tasks.notifications import run_notifications_task
+from aliexpress_coins.tasks.notifications import (
+    AppOpsPermissionProbe,
+    PermissionGrant,
+    PermissionReading,
+    PmGrant,
+    run_notifications_task,
+)
 from aliexpress_coins.tasks.quiz import run_quiz_task
 from aliexpress_coins.tasks.search import run_search_task
 from aliexpress_coins.tasks.shortcut import run_shortcut_visit_task
@@ -627,6 +633,8 @@ class RunContext:
     safety: SafetyGuard | None = None
     record_round_grid: Callable[[int, Snapshot], None] | None = None
     record_foreground_loss: Callable[[str, Snapshot], None] | None = None
+    notification_permission_probe: Callable[[], PermissionReading] | None = None
+    notification_permission_grant: Callable[[], PermissionGrant] | None = None
 
 
 _EXECUTORS: frozenset[TaskCategory] = frozenset(
@@ -719,6 +727,8 @@ _NON_RETRYABLE_VERIFICATIONS = frozenset(
         'daily_limit',
         'already_done',
         'row_complete',
+        'grant_unavailable',
+        'grant_not_observed',
     },
 )
 """Outcomes a reset cannot fix, even when the taxonomy calls them retryable.
@@ -945,6 +955,8 @@ def make_live_context(
         logger=log,
     )
     input_device = AdbInputDevice(config.device)
+    notification_permission_probe = AppOpsPermissionProbe(config.device)
+    notification_permission_grant = PmGrant(config.device)
 
     def controller_for(frame: Snapshot) -> Controller:
         return Controller.from_frame(
@@ -977,6 +989,8 @@ def make_live_context(
         stop=stop,
         logger=log,
         notifier=build_notifier(config),
+        notification_permission_probe=notification_permission_probe,
+        notification_permission_grant=notification_permission_grant,
     )
 
 
@@ -2817,8 +2831,20 @@ def _dispatch_entry(context: RunContext, controller: Controller, entry: RosterEn
             ),
         )
     if category is TaskCategory.NOTIFICATION:
+        notification_options = dict(common)
+        if context.notification_permission_probe is not None:
+            notification_options['permission_probe'] = context.notification_permission_probe
+        if context.notification_permission_grant is not None:
+            notification_options['permission_grant'] = context.notification_permission_grant
         return _from_executor(
-            run_notifications_task(controller, context.capture, context.corpus, context.state, entry, **common),
+            run_notifications_task(
+                controller,
+                context.capture,
+                context.corpus,
+                context.state,
+                entry,
+                **notification_options,
+            ),
         )
     raise ValueError(f'{category.value!r} has no executor')  # pragma: no cover - guarded above
 
@@ -3821,10 +3847,17 @@ def _run_signin(
     )
 
 
+_EXECUTOR_VERIFICATION_FAILURES: dict[str, FailureCode] = {
+    'grant_unavailable': FailureCode.NOTIFICATION_GRANT_UNAVAILABLE,
+}
+"""Executor evidence that deserves its own named cause instead of ``task_unverified``."""
+
+
 def _from_executor(result: ExecutorResult) -> EngineResult:
     payload = result.as_dict()
     if result.outcome.value == 'failed':
-        named: Failure | None = failure(FailureCode.TASK_UNVERIFIED, detail=result.detail)
+        code = _EXECUTOR_VERIFICATION_FAILURES.get(result.verification, FailureCode.TASK_UNVERIFIED)
+        named: Failure | None = failure(code, detail=result.detail)
     elif result.outcome.value == 'surface_incomplete':
         named = failure(FailureCode.SURFACE_INCOMPLETE, detail=result.detail)
     else:
@@ -4308,8 +4341,17 @@ def _record_surface_recovery(
 
 
 def _page_did_not_load(result: EngineResult) -> bool:
-    """Whether the app opened no page, so the dispatch is not a task attempt (#202)."""
-    return result.outcome == 'surface_incomplete' or result.verification == PAGE_DID_NOT_LOAD
+    """Whether the dispatch is not evidence about the task family.
+
+    An unrendered destination (#202) and a notification grant our own tooling
+    could not obtain are both device/tooling faults, not attempts the family
+    spent. The caller refunds the attempt and blocks the row for this run, so a
+    later day can retry it without burning the blacklist bound.
+    """
+    return result.outcome == 'surface_incomplete' or result.verification in {
+        PAGE_DID_NOT_LOAD,
+        'grant_unavailable',
+    }
 
 
 def _needs_another_pass(result: EngineResult) -> bool:
