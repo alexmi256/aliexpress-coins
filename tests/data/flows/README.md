@@ -64,6 +64,8 @@ arbitrary screenshots anywhere else in the tree.
 | `shopping_credits_checkin_issue_198_claimed.png` | `shopping_credits_checkin` / claimed row on the sheet (#198) | the post-attempt `Earn more coins` sheet with `Check in to win Shopping credits` drawn as a pale-green claimed pill with a green check, beside the also-claimed recently-viewed and shortcut rows | white rectangle `(20, 280)-(400, 410)` masks the coin balance and its icon; task rows retained; no account data |
 | `earn_more_coins_issue_220_sheet_top.png` | `boost` / unknown cards, top (#220) | live 2026-12-04 `Earn more coins` sheet captured at 11:52Z: `Browse this page for 15s to earn` `0/3`, `Search for what you love`, and the wrapped `Coupons & shopping credits` / `for you!` card with its `Check out this page for 15` / `seconds` subtitle | white rectangle `(20, 280)-(400, 410)` masks the wallet balance and its icon; task rows and their reward pills retained; no account data |
 | `earn_more_coins_issue_220_sheet_scrolled.png` | `boost` / unknown cards, scrolled (#220) | the same live sheet one viewport down at 11:52Z: `Daily quiz challenge` with `Unlock coins rewards as you play`, then the already-claimed sponsored/surprise/recently-viewed rows | same balance mask; task rows retained; no account data |
+| `earn_more_coins_issue_226_sheet_top.png` | `boost` / taller cards, top (#226) | the live 2026-12-04 restyled sheet after run `20261204T230043Z`: `Add & start using our widget`, `View your "Coins Savings Recap"`, `Enable notifications` with its `Never miss your daily check-in!` subtitle, and the bottom edge of `Search for what you love` | white rectangle `(20, 280)-(400, 410)` masks the wallet balance and its icon; task rows and their rewards retained; no account data |
+| `earn_more_coins_issue_226_sheet_scrolled.png` | `boost` / taller cards, scrolled (#226) | the same live sheet one viewport down: `Enable notifications` and its `GO`, `Search for what you love` with `Earn by using keywords to explore items` and its `GO`, then the timed `Coupons & shopping credits for you!` card | same balance mask; task rows retained |
 
 `invite_only_event_issue_198.png` and `shopping_credits_checkin_issue_198_claimed.png` are the two
 recorded frames from the 2026-12-02 recurrence of issue #198. The first is `frame-002.jpg` from the
@@ -228,6 +230,13 @@ carrying no badge at all. The balance pill is masked with a white rectangle at
 `(20, 280)-(400, 410)`; the sheet header and every task row are retained, and no
 nickname, order, cart, address or notification content remains. The frames
 prove the measured layout, not that every account receives it.
+
+The two `earn_more_coins_issue_226_*.png` frames were captured on 2026-12-04 immediately after run
+`20261204T230043Z` on the same device, while the restyled sheet was live. The top frame deliberately
+keeps `Search for what you love` at the bottom edge with no control visible; the scrolled frame shows
+the same card with its `GO`. Together they replay the cross-frame binding this issue fixes. The
+balance pill is masked at `(20, 280)-(400, 410)` on both; no nickname, order, cart, address or
+notification content is retained.
 
 Three states in `specs/flows.yaml` have **no frame** and say so in the file, rather than being
 backed by a screenshot that does not exist: `coins_quiz/result`, `coins_quiz/redeem_interstitial`

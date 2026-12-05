@@ -254,24 +254,35 @@ def _is_action_box(box: TextBox, action_labels: Sequence[str] = DEFAULT_ACTION_L
     return any(similarity(label, box.text) >= DEFAULT_MIN_SCORE for label in action_label_variants(action_labels))
 
 
+def action_boxes(
+    boxes: Iterable[TextBox],
+    geometry: DeviceGeometry,
+    *,
+    action_labels: Sequence[str] = DEFAULT_ACTION_LABELS,
+) -> tuple[TextBox, ...]:
+    """The distinct visible action controls, independently of row grouping.
+
+    Repeated OCR detections of one button collapse within the same derived
+    vertical band. This deliberately does not call :func:`group_rows`: it is the
+    sanity check that notices when the splitter failed to enumerate a row, and
+    it now also names each control a binding pass must account for.
+    """
+    ordered = tuple(boxes)
+    actions = tuple(box for box in ordered if _is_action_box(box, action_labels))
+    if not actions:
+        return ()
+    band = row_tolerance(ordered, geometry)
+    return _distinct_actions(tuple(sorted(actions, key=lambda box: (box.center[1], box.bbox[0]))), band)
+
+
 def count_action_boxes(
     boxes: Iterable[TextBox],
     geometry: DeviceGeometry,
     *,
     action_labels: Sequence[str] = DEFAULT_ACTION_LABELS,
 ) -> int:
-    """Count visible action controls independently of row grouping.
-
-    Repeated OCR detections of one button collapse within the same derived
-    vertical band. The count deliberately does not call :func:`group_rows`: it is
-    the sanity check that notices when the splitter failed to enumerate a row.
-    """
-    ordered = tuple(boxes)
-    actions = tuple(box for box in ordered if _is_action_box(box, action_labels))
-    if not actions:
-        return 0
-    band = row_tolerance(ordered, geometry)
-    return len(_distinct_actions(tuple(sorted(actions, key=lambda box: (box.center[1], box.bbox[0]))), band))
+    """Count visible action controls independently of row grouping."""
+    return len(action_boxes(boxes, geometry, action_labels=action_labels))
 
 
 def _distinct_actions(actions: tuple[TextBox, ...], band: float) -> tuple[TextBox, ...]:

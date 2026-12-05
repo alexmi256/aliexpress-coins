@@ -142,7 +142,7 @@ def test_a_roster_with_nothing_left_completes_in_one_pass(
 
 
 @pytest.mark.slow
-def test_a_no_progress_roster_terminates_below_the_absolute_ceiling(
+def test_an_allowed_unbound_row_is_a_named_parse_failure_not_a_no_progress_stop(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -170,13 +170,15 @@ def test_a_no_progress_roster_terminates_below_the_absolute_ceiling(
 
     report = engine.run_once(context)
 
-    assert report.status is RunStatus.BUDGET
-    assert report.passes == engine.MAX_NO_PROGRESS_PASSES
+    # An allowed row with no bindable control is a parse failure with a code.
+    # It must not spend two idle sweeps and stop as a budget exhaustion (#226).
+    assert report.status is RunStatus.FAILED
+    assert report.failure_code == 'action_unbound'
+    assert report.passes == 1
     assert report.detail is not None
-    assert 'consecutive no-progress pass' in report.detail
-    assert "'Take the coins quiz' was allowed but had no dispatchable action" in report.detail
+    assert 'consecutive no-progress pass' not in report.detail
+    assert "'Take the coins quiz' was allowed but its action could not be bound" in report.detail
     assert 'pass budget of 12 exhausted' not in report.detail
-    assert SurfaceRoute.SHORTCUT in cast(Any, context.navigate).routes
 
 
 @pytest.mark.slow
@@ -291,7 +293,7 @@ def test_a_revealed_row_is_counted_once_when_the_surface_stays_lost(
 
 
 @pytest.mark.slow
-def test_an_idle_pass_after_a_dispatch_still_counts_toward_the_progress_bound(
+def test_an_allowed_unbound_row_after_a_dispatch_is_a_named_parse_failure(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -325,14 +327,14 @@ def test_an_idle_pass_after_a_dispatch_still_counts_toward_the_progress_bound(
 
     report = engine.run_once(context)
 
-    # Pass 1 dispatches the quiz; the stuck row then gives passes 2 and 3 no
-    # dispatchable work. Leaving dispatched_this_pass set would keep resetting
-    # the idle streak and run to the ceiling instead of stopping here.
-    assert report.passes == 3
+    # Pass 1 dispatches the quiz. The stuck row is then a parse failure, not an
+    # idle sweep: the run stops with a code instead of burning the pass bound.
+    assert report.passes == 1
     assert [task.key for task in report.tasks] == ['coins_quiz']
-    assert report.status is RunStatus.BUDGET
+    assert report.status is RunStatus.FAILED
+    assert report.failure_code == 'action_unbound'
     assert report.detail is not None
-    assert "'Daily check-in' was allowed but had no dispatchable action" in report.detail
+    assert "'Daily check-in' was allowed but its action could not be bound" in report.detail
 
 
 @pytest.mark.slow

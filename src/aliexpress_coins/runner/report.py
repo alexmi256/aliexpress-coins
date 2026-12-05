@@ -235,6 +235,10 @@ class RunReport:
         self.skipped: list[SkippedRecord] = []
         self.unrecognised_tasks: list[dict[str, Any]] = []
         self._unrecognised_keys: set[str] = set()
+        self.unbound_actions: list[dict[str, Any]] = []
+        self._unbound_action_keys: set[str] = set()
+        self.unreadable_cards: list[dict[str, Any]] = []
+        self._unreadable_card_keys: set[str] = set()
         self._skip_keys: set[tuple[str, str]] = set()
 
     @classmethod
@@ -544,6 +548,22 @@ class RunReport:
         self.unrecognised_tasks.append(dict(task))
         return True
 
+    def record_unbound_action(self, action: dict[str, Any], *, identity: str) -> bool:
+        """Remember one visible control no row could bind, once per run."""
+        if identity in self._unbound_action_keys:
+            return False
+        self._unbound_action_keys.add(identity)
+        self.unbound_actions.append(dict(action))
+        return True
+
+    def record_unreadable_card(self, card: dict[str, Any], *, identity: str) -> bool:
+        """Remember one catalogued title whose card copy could not be read."""
+        if identity in self._unreadable_card_keys:
+            return False
+        self._unreadable_card_keys.add(identity)
+        self.unreadable_cards.append(dict(card))
+        return True
+
     @property
     def unknown_families(self) -> tuple[str, ...]:
         """The reconstructed labels of every unknown family this run saw."""
@@ -612,6 +632,8 @@ class RunReport:
             'skipped': [skip.as_dict() for skip in self.skipped],
             'unrecognised_tasks': list(self.unrecognised_tasks),
             'unknown_families': list(self.unknown_families),
+            'unbound_actions': list(self.unbound_actions),
+            'unreadable_cards': list(self.unreadable_cards),
         }
 
     def write(self) -> Path:
@@ -659,6 +681,10 @@ class RunReport:
         ]
         if self.unrecognised_tasks:
             lines.append(f'- **Unrecognised tasks:** {"; ".join(self.unknown_families)}')
+        if self.unbound_actions:
+            lines.append(f'- **Unbound actions:** {len(self.unbound_actions)} (crops in `shots/`)')
+        if self.unreadable_cards:
+            lines.append(f'- **Unreadable cards:** {len(self.unreadable_cards)} (crops in `shots/`)')
         if self.balance_note:
             lines.append(f'- **Balance note:** {self.balance_note}')
         if self.detail:
@@ -752,6 +778,37 @@ class RunReport:
                     f'| {_cell(str(unknown.get("label", "")))} | {_cell(fragment_text)} | '
                     f'{_cell(str(unknown.get("subtitle") or ""))} | {_cell(str(unknown.get("action") or ""))} | '
                     f'{_cell(str(unknown.get("badge") or ""))} | {_cell(str(unknown.get("crop") or "not saved"))} |',
+                )
+        if self.unbound_actions:
+            lines.extend(
+                (
+                    '',
+                    '## Unbound actions',
+                    '',
+                    '| row | action | key | card crop |',
+                    '|---|---|---|---|',
+                ),
+            )
+            for action in self.unbound_actions:
+                lines.append(
+                    f'| {_cell(str(action.get("row") or action.get("title") or ""))} | '
+                    f'{_cell(str(action.get("action") or ""))} | {_cell(str(action.get("key") or ""))} | '
+                    f'{_cell(str(action.get("crop") or "not saved"))} |',
+                )
+        if self.unreadable_cards:
+            lines.extend(
+                (
+                    '',
+                    '## Unreadable cards',
+                    '',
+                    '| title | key | card crop |',
+                    '|---|---|---|',
+                ),
+            )
+            for card in self.unreadable_cards:
+                lines.append(
+                    f'| {_cell(str(card.get("title") or ""))} | {_cell(str(card.get("key") or ""))} | '
+                    f'{_cell(str(card.get("crop") or "not saved"))} |',
                 )
         lines.extend(('', '## Skipped', ''))
         if self.skipped:
