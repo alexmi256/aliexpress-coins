@@ -1223,7 +1223,10 @@ def run_notifications_task(
             and permission_after.granted
             and (permission_before is None or not permission_before.granted)
         )
-        if verdict.decisive or permission_completion:
+        # A grant we just attempted is only complete when the row proves it on
+        # the fresh surface. The probe remains supporting evidence; without a
+        # grant attempt it keeps its historical completion role.
+        if verdict.decisive or (permission_completion and not grant_attempted):
             verification = verdict.status if verdict.decisive else 'permission_granted'
             detail = (
                 verdict.detail
@@ -1385,9 +1388,11 @@ def _wait_after_action(
     """Follow the row's action until a prompt, settings redirect or completion.
 
     ``can_grant_via_adb`` is true only when the live caller supplied the
-    documented ``pm grant`` seam. A prompt or dialog with no measurable grant
-    control then asks the caller for that route instead of waiting out the
-    arrival budget or declaring a denial it cannot prove.
+    documented ``pm grant`` seam. An app prompt with no measurable grant control
+    then asks the caller for that route instead of waiting out the arrival
+    budget. An open system dialog is never left behind for that route: it is
+    handled by its own measured controls, because the adb grant does not remove
+    a system window the re-entry cannot sweep.
     """
     started = clock()
     deadline = started + arrival_timeout
@@ -1410,8 +1415,6 @@ def _wait_after_action(
                     sleep(min(interval, max(0.0, grant_deadline - now)))
                     current = _capture(capture)
                     continue
-                if can_grant_via_adb and enable_notifications:
-                    return GRANT_VIA_ADB, dialog_appeared, grant_attempted, denial_attempted
                 if deny is not None and not denial_attempted:
                     taps.append(
                         controller.tap_box(
@@ -1434,8 +1437,6 @@ def _wait_after_action(
                 grant_deadline = clock() + exit_timeout
                 current = _capture(capture)
                 continue
-            if can_grant_via_adb and enable_notifications:
-                return GRANT_VIA_ADB, dialog_appeared, grant_attempted, denial_attempted
             if deny is not None and not denial_attempted:
                 taps.append(
                     controller.tap_box(
@@ -2437,7 +2438,10 @@ def _finish_failed(
             logger=logger,
         )
     if not state.returned:
-        verification = 'return_failed'
+        # The refunded grant failure is the primary cause; a second cleanup
+        # failure must not rename it to a retryable task failure.
+        if verification != 'grant_unavailable':
+            verification = 'return_failed'
         detail = f'{detail}; the shortcut route did not prove the coins page'
     return _terminal(
         spec,

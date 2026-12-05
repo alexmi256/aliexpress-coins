@@ -664,9 +664,11 @@ pre-prompt has no measurable grant control: its CTA is clipped and opens app-inf
 real `Enable all notifications` node has zero bounds. The executor therefore calls
 `adb shell pm grant com.alibaba.aliexpresshd android.permission.POST_NOTIFICATIONS` only for that
 dead end (and only when the probe still reads denied), then fires the shortcut again and requires
-the row to be gone or claimed on the fresh boost read. The dialog closing or the probe alone never
-proves completion. A failed grant is the named `notification_grant_unavailable`; the attempt is
-refunded and the row is blocked for this run, not blacklisted.
+the row to be gone or claimed on the fresh boost read. A grant we attempted - through the dialog or
+adb - is complete only when the row proves it; the dialog closing and the probe are supporting
+evidence. Without a grant attempt the probe keeps its historical completion role. A failed grant is
+the named `notification_grant_unavailable`; the attempt is refunded and the row is blocked for this
+run, not blacklisted.
 
 ```mermaid
 stateDiagram-v2
@@ -698,14 +700,13 @@ stateDiagram-v2
     AppPrompt --> Grant : restyled prompt has no measured control
     AppPrompt --> Terminal : deny
     Dialog --> Verify : Allow tapped and confirmed
-    Dialog --> Grant : grant did not take, adb available
-    Dialog --> Terminal : denied
+    Dialog --> Terminal : denied / grant did not take
     Grant --> Reenter : probe reads granted
     Grant --> Failed : pm grant failed / probe still denied
     Reenter --> Done : row gone or claimed
     Reenter --> Failed : row still present
     Settings --> Terminal : routed_to_settings
-    Verify --> Done : row or permission proves it
+    Verify --> Done : row proves it, or probe when no grant was attempted
     Verify --> Failed : grant_not_observed / no change
     Done --> [*]
     Skipped --> [*] : daily limit, row untouched

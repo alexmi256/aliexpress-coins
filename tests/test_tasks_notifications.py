@@ -917,6 +917,61 @@ def test_a_grant_command_failure_is_a_named_unavailable_cause(
 
 
 @pytest.mark.slow
+def test_a_grant_failure_keeps_its_name_when_cleanup_also_fails(
+    catalogue: TaskCatalogue,
+    corpus: PopupCorpus,
+    tmp_path: Path,
+) -> None:
+    from aliexpress_coins.runner import engine
+    from aliexpress_coins.runner.failures import FailureCode
+
+    world = _grant_world()
+    world._fail_navigation = True
+
+    result = _run(
+        world,
+        catalogue,
+        corpus,
+        _state(tmp_path),
+        permission_probe=lambda: 'ignore',
+        permission_grant=lambda: PermissionGrant(False, raw='java.lang.SecurityException'),
+    )
+
+    assert result.outcome is NotificationOutcome.FAILED
+    assert result.verification == 'grant_unavailable'
+    assert result.returned is False
+    assert 'did not prove the coins page' in result.detail
+    normalised = engine._from_executor(result)
+    assert normalised.failure is not None
+    assert normalised.failure.code is FailureCode.NOTIFICATION_GRANT_UNAVAILABLE
+    assert engine._page_did_not_load(normalised) is True
+
+
+@pytest.mark.slow
+def test_a_dialog_grant_that_leaves_the_row_present_is_not_complete(
+    catalogue: TaskCatalogue,
+    corpus: PopupCorpus,
+    tmp_path: Path,
+) -> None:
+    world = _dialog_world(done=False)
+    state = _state(tmp_path)
+    readings = iter(('ignore', 'allow'))
+
+    result = _run(
+        world,
+        catalogue,
+        corpus,
+        state,
+        permission_probe=lambda: next(readings, 'allow'),
+    )
+
+    assert result.outcome is NotificationOutcome.FAILED
+    assert result.verification == 'no_change'
+    assert result.recorded is False
+    assert state.count('notifications') == 0
+
+
+@pytest.mark.slow
 def test_a_grant_without_a_probe_is_reported_as_unavailable(
     catalogue: TaskCatalogue,
     corpus: PopupCorpus,
@@ -1037,52 +1092,60 @@ def test_an_entry_prompt_grants_via_adb_and_proves_the_row_after_reentry(
 
 
 @pytest.mark.slow
-def test_a_dialog_whose_allow_tap_does_not_take_uses_the_adb_grant(
+def test_a_dialog_whose_allow_tap_does_not_take_is_denied_without_adb(
     catalogue: TaskCatalogue,
     corpus: PopupCorpus,
     tmp_path: Path,
 ) -> None:
     world = _dialog_world(grant_works=False)
-    world._transitions[('coins', 'Earn more >')] = 'boost_done'
-    readings = iter(('ignore', 'allow'))
+    grants: list[int] = []
+
+    def grant() -> PermissionGrant:
+        grants.append(1)
+        return PermissionGrant(True, raw='')
 
     result = _run(
         world,
         catalogue,
         corpus,
         _state(tmp_path),
-        permission_probe=lambda: next(readings, 'allow'),
-        permission_grant=lambda: PermissionGrant(True, raw=''),
+        permission_probe=lambda: 'ignore',
+        permission_grant=grant,
     )
 
-    assert result.outcome is NotificationOutcome.COMPLETED
-    assert result.verification == 'action_completed'
-    assert result.grant_route == 'adb'
-    assert [tap.label for tap in result.taps] == ['GO', 'Allow']
+    assert result.outcome is NotificationOutcome.PERMISSION_DENIED
+    assert result.verification == 'permission_denied'
+    assert result.grant_route is None
+    assert grants == []
+    assert [tap.label for tap in result.taps] == ['GO', 'Allow', "Don't allow"]
 
 
 @pytest.mark.slow
-def test_a_dialog_without_an_allow_control_uses_the_adb_grant(
+def test_a_dialog_without_an_allow_control_is_denied_without_adb(
     catalogue: TaskCatalogue,
     corpus: PopupCorpus,
     tmp_path: Path,
 ) -> None:
     world = _dialog_world(allow=False)
-    world._transitions[('coins', 'Earn more >')] = 'boost_done'
-    readings = iter(('ignore', 'allow'))
+    grants: list[int] = []
+
+    def grant() -> PermissionGrant:
+        grants.append(1)
+        return PermissionGrant(True, raw='')
 
     result = _run(
         world,
         catalogue,
         corpus,
         _state(tmp_path),
-        permission_probe=lambda: next(readings, 'allow'),
-        permission_grant=lambda: PermissionGrant(True, raw=''),
+        permission_probe=lambda: 'ignore',
+        permission_grant=grant,
     )
 
-    assert result.outcome is NotificationOutcome.COMPLETED
-    assert result.grant_route == 'adb'
-    assert [tap.label for tap in result.taps] == ['GO']
+    assert result.outcome is NotificationOutcome.PERMISSION_DENIED
+    assert result.grant_route is None
+    assert grants == []
+    assert [tap.label for tap in result.taps] == ['GO', "Don't allow"]
 
 
 @pytest.mark.slow
