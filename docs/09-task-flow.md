@@ -399,21 +399,21 @@ machine with `max_per_run: 3` (`specs/tasks.yaml:140-161`). `learn_to_save` is a
 Two rounds, three distinct products per round; BACK from the detail page is the scoring event and
 the `N/3` page counter is the only completion signal (`tasks/surprise.py:1-40`, `954-1011`). The
 roster row is a different unit: it counts completed rounds (`0/2`), and a failure sentence names
-which counter it measured (`tasks/surprise.py:3296-3308`). A tile that does not move the counter is
+which counter it measured (`tasks/surprise.py:3311-3323`). A tile that does not move the counter is
 inert; a lost grid is re-entered through the shortcut/boost route, bounded
-(`tasks/surprise.py:1528-2126`, `2161-2239`). The 2026-12-05 restyle prints the pill as separate
+(`tasks/surprise.py:1528-2126`, `2168-2246`). The 2026-12-05 restyle prints the pill as separate
 `3` and `/3` OCR boxes, so the reader joins the crop's boxes before matching
 (`tasks/surprise.py:866-890`); the wrapped subtitle's `coins` continuation is not a product tile
-(`tasks/surprise.py:298-307`, `3108-3119`).
+(`tasks/surprise.py:298-307`, `3123-3134`).
 
 A round that cannot progress now ends cheaply and names the fact that decided it:
 
-- `grid_exhausted` — no unopened tile remained after the bounded scrolls, with the tile, scroll and
-  page-counter evidence in the sentence (`tasks/surprise.py:1822-1823`, `2509-2530`).
-- `retreat_budget` — `MAX_RETREATS_PER_ROUND` product pages opened without a counter advance
-  (`tasks/surprise.py:230-237`, `1688-1697`, `2547-2555`).
+- `grid_exhausted` — no openable tile remained after the bounded scrolls, with the tile, scroll and
+  page-counter evidence in the sentence (`tasks/surprise.py:1822-1823`, `2516-2543`).
+- `retreat_budget` — `MAX_RETREATS_PER_ROUND` product pages opened before the round completed
+  (`tasks/surprise.py:230-237`, `1688-1697`, `2562-2572`).
 - `round_budget` — the round's wall-clock bound was spent while it was still finding fresh tiles
-  (`tasks/surprise.py:201-207`, `1683-1686`, `2532-2545`).
+  (`tasks/surprise.py:201-207`, `1683-1686`, `2547-2559`).
 
 ```mermaid
 stateDiagram-v2
@@ -421,16 +421,16 @@ stateDiagram-v2
     state "Capture, settle surface, resolve row (surprise.py:1054-1148)" as Settle
     state "Tap row GO, wait for grid (surprise.py:1163-1236)" as Open
     state "Read N/3 page counter (surprise.py:1237-1262)" as Counter
-    state "Round: pick an unopened distinct tile (surprise.py:1537-2135)" as Round
+    state "Round: pick an unopened distinct tile (surprise.py:1528-2126)" as Round
     state "Product detail: leave purchase controls untouched (surprise.py:1637-2135)" as Detail
     state "BACK; page counter must advance (surprise.py:1650-2133)" as Back
     state "3/3: Mission Completed overlay / Next round (surprise.py:1308-1379)" as Mission
     state "Return via shortcut route (surprise.py:1381-1396)" as Return
     state "Recheck row badge; page counter is primary proof (surprise.py:1419-1461)" as Verify
     state "Completed: counter_complete (surprise.py:1463-1487)" as Done
-    state "Grid exhausted: no unopened tile after bounded scrolls (surprise.py:1823-1836)" as Exhausted
-    state "Retreat budget: too many product pages, no counter credit (surprise.py:1698-1707)" as Retreats
-    state "Round budget: time bound spent while tiles kept appearing (surprise.py:1692-1695)" as Timeout
+    state "Grid exhausted: no openable tile after bounded scrolls (surprise.py:1822-1832)" as Exhausted
+    state "Retreat budget: too many product pages, round not complete (surprise.py:1688-1697)" as Retreats
+    state "Round budget: time bound spent while tiles kept appearing (surprise.py:1683-1686)" as Timeout
     state "Skipped: daily_limit / row_vanished / row_complete; no action billed (surprise.py:1017-1026, 1125-1148)" as Skipped
     state "Failed exits: grid_not_arrived / counter_unreadable / next_round_not_arrived / progress_unchanged (surprise.py:1211-1262, 1349-1379, 1489-1508)" as Failed
     state "Lost grid: re-enter shortcut/boost, bounded (surprise.py:2170-2248)" as Lost

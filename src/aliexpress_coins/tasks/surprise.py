@@ -228,7 +228,7 @@ credit stops instead of tapping forever.
 """
 
 MAX_RETREATS_PER_ROUND = 5
-"""The most product pages one round may open without a counter advance.
+"""The most product pages one round may open before it must have completed.
 
 Three product pages are the normal cost of a round (one per credited product).
 The measured reset path can need two inert products before it finds three that
@@ -1819,7 +1819,14 @@ def _run_round(
                 # The grid legitimately offered no tile this round could open.
                 # That is not a stalled counter: name the tile/scroll facts so
                 # an exhausted grid is never reported as a counter fault (#218).
-                detail = _grid_exhausted_detail(current, before, total, round_taps, scrolls)
+                detail = _grid_exhausted_detail(
+                    current,
+                    before,
+                    total,
+                    round_taps,
+                    scrolls,
+                    dangerous_skips=len(skipped_dangerous),
+                )
                 failure_code = 'grid_exhausted'
             break
 
@@ -2512,18 +2519,24 @@ def _grid_exhausted_detail(
     total: int,
     taps: int,
     scrolls: int,
+    *,
+    dangerous_skips: int = 0,
 ) -> str:
     """Name the tiles, scrolls and page counter that ended an exhausted grid.
 
     The report has to say what was observed, not which code path ran. It also
     separates the page's tap counter (``N/3`` taps) from the roster row's round
     counter (``N/2`` rounds), which the old ``counter_stalled`` label blurred
-    (#218).
+    (#218). ``dangerous_skips`` names cards that were readable but not openable
+    because their photo carried a purchase caption.
     """
     tiles = len(find_surprise_tiles(snapshot))
+    skipped = (
+        f', {dangerous_skips} tile(s) skipped because their photo carried a purchase caption' if dangerous_skips else ''
+    )
     return (
-        f'grid_exhausted: no unopened product tile remained after {scrolls} scroll(s); '
-        f'the grid showed {tiles} readable tile(s), {taps} product page(s) were opened and '
+        f'grid_exhausted: no openable product tile remained after {scrolls} scroll(s); '
+        f'the grid showed {tiles} readable tile(s){skipped}, {taps} product page(s) were opened and '
         f'the page tap counter read {_counter_read_text(before, total)} '
         f'(the roster row counts rounds, not page taps); no completion was recorded'
     )
@@ -2552,10 +2565,10 @@ def _retreat_budget_detail(
     retreats: int,
     round_timeout: float,
 ) -> str:
-    """Name the product-page cap that ended a round with no counter advance."""
+    """Name the product-page cap that ended a round before it completed."""
     return (
-        f'retreat_budget: stopped after {retreats} product page(s) without a counter advance '
-        f'(cap {MAX_RETREATS_PER_ROUND} product pages, {round_timeout:g}s round bound); '
+        f'retreat_budget: stopped at the {MAX_RETREATS_PER_ROUND}-product-page retreat cap '
+        f'before the round completed ({retreats} product page(s) opened, {round_timeout:g}s round bound); '
         f'the page tap counter read {_counter_read_text(before, total)} after {taps} tap(s) and '
         f'{scrolls} scroll(s) (the roster row counts rounds, not page taps); no completion was recorded'
     )

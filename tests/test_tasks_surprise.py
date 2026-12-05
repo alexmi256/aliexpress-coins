@@ -2322,7 +2322,7 @@ def test_surprise_private_helpers_cover_the_bounded_paths() -> None:
         'BACK did not return to the grid; no completion was recorded': 'back_not_reached',
         'the reward interstitial appeared while returning from a product': 'redeem_interstitial',
         'no unopened product tile was available and the grid could not be scrolled further': 'grid_exhausted',
-        'grid_exhausted: no unopened product tile remained': 'grid_exhausted',
+        'grid_exhausted: no openable product tile remained': 'grid_exhausted',
         'retreat_budget: stopped at the product-page cap': 'retreat_budget',
         'round_budget: the 120s round budget was spent': 'round_budget',
         'the round counter reached its target but no tile was opened; no completion was recorded': 'tile_not_opened',
@@ -2340,6 +2340,20 @@ def test_surprise_round_stall_detail_names_a_miss_and_keeps_its_own_fallback() -
 
     assert _round_stall_detail(None, 3, 'the grid showed no tile') == 'the grid showed no tile'
     assert _round_stall_detail((1, 0), 3, 'unused') == 'progress_unchanged: expected 1/3, saw 0/3'
+
+
+def test_surprise_bounded_failure_details_do_not_contradict_their_evidence() -> None:
+    from aliexpress_coins.tasks.surprise import _grid_exhausted_detail, _retreat_budget_detail
+
+    exhausted = _grid_exhausted_detail(_grid_frame(2), 2, 3, 1, 4, dangerous_skips=2)
+    assert 'no openable product tile remained' in exhausted
+    assert '2 tile(s) skipped because their photo carried a purchase caption' in exhausted
+    assert 'page tap counter read 2/3' in exhausted
+
+    retreat = _retreat_budget_detail(2, 3, 5, 0, 5, 120.0)
+    assert 'retreat cap before the round completed' in retreat
+    assert 'without a counter advance' not in retreat
+    assert 'page tap counter read 2/3' in retreat
 
 
 def test_surprise_without_boost_sheet_returns_the_corpus_when_no_family_matches(
@@ -3117,7 +3131,7 @@ def test_run_surprise_task_stops_at_the_round_retreat_budget(
     assert result.recorded is False
     assert result.round_records[0].taps == MAX_RETREATS_PER_ROUND
     assert result.round_records[0].retreats == MAX_RETREATS_PER_ROUND
-    assert f'cap {MAX_RETREATS_PER_ROUND} product pages' in result.detail
+    assert f'{MAX_RETREATS_PER_ROUND}-product-page retreat cap' in result.detail
     assert '1000s round bound' in result.detail
     assert 'counts rounds' in result.detail
 

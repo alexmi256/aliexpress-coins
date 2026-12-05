@@ -1041,7 +1041,6 @@ def _is_foreign_browse_surface(snapshot: Snapshot) -> bool:
         or is_surprise_grid(snapshot)
         or is_search_landing(snapshot)
         or is_search_results(snapshot)
-        or is_non_app_surface(snapshot)
     )
 
 

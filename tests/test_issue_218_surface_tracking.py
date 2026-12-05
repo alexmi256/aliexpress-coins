@@ -182,20 +182,29 @@ def test_recently_viewed_stops_with_surface_lost_when_the_home_feed_replaces_it(
 
 def test_the_destination_predicate_names_the_home_feed_as_foreign() -> None:
     from aliexpress_coins.tasks.browse import _destination_surface, _surface_name
-    from aliexpress_coins.tasks.surface import is_home_feed, is_recently_viewed_list
+    from aliexpress_coins.tasks.surface import is_home_feed, is_non_app_surface, is_recently_viewed_list
 
     destination = _recently_viewed_destination()
     home = _home_feed()
+    launcher = _snapshot(
+        _box('3:36', 20, 5, 100, 35),
+        _box('日', 500, 700, 560, 760),
+        _box('24', 580, 700, 640, 760),
+    )
 
     assert is_recently_viewed_list(destination) is True
     # A boost page can repeat the row's own title; it is not the destination.
     assert is_recently_viewed_list(_recently_viewed_boost()) is False
     assert is_home_feed(home) is True
+    assert is_non_app_surface(launcher) is True
     assert _surface_name(home) == 'home feed'
     assert _surface_name(destination) == 'Recently viewed list'
     on_destination = _destination_surface()
     assert on_destination(destination) is True
     assert on_destination(home) is False
+    # A launcher is not a replaced task page: the existing foreground-loss path
+    # must still read it and record the diagnostic frame.
+    assert on_destination(launcher) is True
 
 
 def test_expected_surface_names_cover_the_catalogued_browse_families() -> None:
@@ -429,7 +438,7 @@ def test_surprise_items_reports_grid_exhausted_not_counter_stalled(
     assert result.round_records[0].counter_unit == 'page_taps'
     scrolls = result.round_records[0].scrolls
     assert 0 < scrolls <= MAX_SCROLLS
-    assert 'no unopened product tile remained' in result.detail
+    assert 'no openable product tile remained' in result.detail
     assert f'{scrolls} scroll(s)' in result.detail
     assert 'page tap counter' in result.detail
     assert 'the roster row counts rounds, not page taps' in result.detail
