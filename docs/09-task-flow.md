@@ -844,18 +844,55 @@ label fragments, subtitle, action glyph, badge and card geometry. Deny remains t
 nothing unknown is dispatched. A recurring unknown is closed by adding its measured contract to
 `specs/tasks.yaml`, after which the exact allow pattern replaces the inference.
 
+### 2.14 Cross-frame binding and unbound evidence (#226)
+
+The restyled 2026-12-04 sheet has taller cards, so one frame can carry a row's title at the bottom
+edge while its `GO` is only read on the next scroll sample. Binding is therefore by family, not by
+frame:
+
+```mermaid
+stateDiagram-v2
+    state "Enumerate frame: title row, action row, or title-without-action" as Frame
+    state "Same family key on another sampled frame" as Family
+    state "Attach live action to first-seen title/card copy" as Bind
+    state "Every visible action owned by an entry?" as Invariant
+    state "action_unbound + unbound-action crop" as Unbound
+    state "action_unbound + card-unreadable crop" as Card
+    [*] --> Frame
+    Frame --> Family : another sample names the same key
+    Family --> Bind : action frame supplies GO
+    Bind --> Invariant
+    Frame --> Invariant : one frame already carries both
+    Invariant --> [*] : every action bound
+    Invariant --> Unbound : visible GO has no row
+    Invariant --> Card : title has no readable card
+```
+
+The downward scan and the restore-to-top swipes are both sampled. A title from frame *n* and its
+control from frame *n+1* join on the catalogue key (or the rendered title when no key exists), keeping
+the first-seen title and card copy and attaching the live action. A title-only card can also supply
+the rendered title for an action frame that only caught the subtitle alias. The split guard still
+withholds a control that shares an OCR box with another task title; measured card subtitles such as
+`Never miss your daily check-in!` are the one exception, because they are this card's own copy.
+
+`Roster.unbound_actions` is the explicit remainder of `visible_action_count`: every action not owned
+by an entry. `Roster.unreadable_cards` holds a recognised title whose card structure never became a
+row. Both carry card geometry and a frame, so the engine writes an `unbound-action-*` or
+`card-unreadable-*` crop and stops with `action_unbound` when no dispatchable row remains. An allowed
+row with no bindable action is the same parse failure; it never spends the two no-progress passes.
+
 ## 3. The fallback table
 
 ### 3.1 Failure codes — complete against `FailureCode`
 
-**Completeness check.** The enum at `runner/failures.py:103-122` has **17** members and
-`FAILURE_TABLE` at `137-275` has **17** entries. I listed the enum members with
+**Completeness check.** The enum at `runner/failures.py:103-123` has **18** members and
+`FAILURE_TABLE` at `137-283` has **18** entries. I listed the enum members with
 
 ```sh
 grep -E "^    [A-Z_]+ = '" src/aliexpress_coins/runner/failures.py
 ```
 
-and diffed that set against the first column below; the result was `17 matched, 0 missing, 0 extra`. The
+and diffed that set against the first column below; the result was `18 matched, 0 missing, 0 extra`. The
 runbook's own `tests/test_docs.py:243-249` performs the same set comparison for §10, so a renamed
 or added code fails the gate even if this table is forgotten. `surface_incomplete` is in the enum
 but the runbook table it is checked against is the operator's; this table adds the engine path.
@@ -876,7 +913,8 @@ decision (no `Night:` record), **open** means the task/day stays claimable for a
 | `app_logged_out` | sign-in/account prompt instead of the signed-in account | no retry; abort at first detection | yes — run stops | spec `runner/failures.py:194-201`; guard `runner/engine.py:3630-3636`; classify `346-347` |
 | `navigation_failed` | route did not reach the promised screen; `StateTimeout` | route's own warm re-entry; fall back to the readable surface and report `route_error`; inside a task it becomes `task_unverified` | open if a task was lost; no run abort by itself | spec `runner/failures.py:202-209`; classify `362-363`; fallback `runner/engine.py:2686-2729`; task map `377-380` |
 | `surface_incomplete` | destination page never rendered after GO; skeleton/loading only | no attempt billed (refunded), row remains claimable; night stays open (#202) | open — day is not complete | spec `runner/failures.py:210-217`; browse `tasks/browse.py:1524-1561`; refund `runner/engine.py:1660-1670`; task mapping `3757-3758` |
-| `popup_unclosable` | a modal cannot be closed without guessing at a tap | no retry; abort immediately (never tap a guess) | yes — run stops | spec `runner/failures.py:218-225`; raise `control/popups.py:593`; route re-raise `runner/engine.py:2679-2683` |
+| `action_unbound` | a visible `GO` has no row, an allowed row has no bindable control, or a recognised title has no readable card; crops are written under `shots/` | stop with the parse failure before another idle sweep; no tap is issued (#226) | yes — no night decision; the card must be re-read | spec `runner/failures.py:218-225`; check `runner/engine.py:4149-4194`; evidence `runner/engine.py:5780-5845`; discovery `tasks/discovery.py:1132-1172` |
+| `popup_unclosable` | a modal cannot be closed without guessing at a tap | no retry; abort immediately (never tap a guess) | yes — run stops | spec `runner/failures.py:226-233`; raise `control/popups.py:593`; route re-raise `runner/engine.py:2679-2683` |
 | `task_unverified` | task did not prove completion (badge/row/result/balance) | task retry ×1 only when no tap was issued; reset-and-re-read before retry; otherwise report and keep claimable | open if still claimable; blacklist if attempts exhausted | spec `runner/failures.py:226-233`; engine retry `runner/engine.py:1763-1806`; `_night_record` `4507-4519` |
 | `unexpected_screen` | same unrecognised screen three times; recovery cannot reach coins page | task fails on third sighting; task-level return first, run abort only if recovery fails | yes if recovery fails; task otherwise open | spec `runner/failures.py:234-241`; guard `runner/safety.py:81, 433`; engine `runner/engine.py:3514-3587` |
 | `dangerous_control` | short buy/checkout/cart/redeem caption in the task content area while a task is running; the fixed bottom-navigation band (`Home · Shop · BUY · Cart · Account`) is excluded by place (#217) | abort before tap; safety guard disarms | yes — run stops | spec `runner/failures.py:242-250`; guard `runner/safety.py:402, 603-746` |

@@ -1925,7 +1925,7 @@ def test_a_controller_factory_is_used_after_the_first_frame(
     assert context.hygiene.restored == 1
 
 
-def test_an_incomplete_roster_does_not_complete_the_night(
+def test_an_unbound_go_in_an_incomplete_roster_is_a_named_failure(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     catalogue: TaskCatalogue,
@@ -1944,18 +1944,17 @@ def test_an_incomplete_roster_does_not_complete_the_night(
 
     report = engine.run_once(context)
 
-    assert report.status is RunStatus.COMPLETED
+    # The titleless GO makes the roster incomplete; that is now a named parse
+    # failure instead of a completed run with an open night (#226).
+    assert report.status is RunStatus.FAILED
+    assert report.failure_code == FailureCode.ACTION_UNBOUND.value
     assert len(report.tasks) == 1
     assert report.tasks[0].completed
     assert report.roster is not None
     assert report.roster['incomplete'] is True
-    assert report.night is not None
-    assert report.night['outcome'] == NightOutcome.INCOMPLETE_ROSTER.value
+    assert report.night is None
     snapshot = context.state.snapshot()
     assert snapshot.completed_night is False
-    assert snapshot.last_night is not None
-    assert snapshot.last_night.outcome is NightOutcome.INCOMPLETE_ROSTER
-    assert '**Night:** open — the roster read was incomplete' in report.summary_path.read_text(encoding='utf-8')
     assert any(event['event'] == 'roster_incomplete' for event in _events(report))
 
 
@@ -1985,7 +1984,7 @@ def test_an_unconfirmed_or_lost_boost_surface_restarts_by_route(full_roster: Ros
         assert reason.startswith('surface_lost:')
 
 
-def test_a_titleless_only_roster_does_not_complete_the_night(
+def test_a_titleless_only_roster_is_a_named_parse_failure(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     catalogue: TaskCatalogue,
@@ -2016,12 +2015,17 @@ def test_a_titleless_only_roster_does_not_complete_the_night(
 
     report = engine.run_once(context)
 
-    assert report.status is RunStatus.BUDGET
+    assert report.status is RunStatus.FAILED
+    assert report.failure_code == FailureCode.ACTION_UNBOUND.value
+    assert report.passes == 1
     assert report.night is None
     assert context.state.snapshot().completed_night is False
     assert report.roster is not None
     assert report.roster['unreadable_count'] == 1
     assert report.roster['incomplete'] is True
+    assert report.detail is not None
+    assert 'visible' in report.detail
+    assert "'GO'" in report.detail
 
 
 def test_a_rows_absent_coin_page_does_not_complete_the_night(
@@ -8009,7 +8013,7 @@ def test_stuck_row_reason_skips_unsupported_settled_and_limited_rows(
     )
 
 
-def test_a_stuck_allowed_row_restarts_then_hits_the_pass_bound(
+def test_a_stuck_allowed_row_is_a_named_parse_failure(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     full_roster: Roster,
@@ -8037,12 +8041,13 @@ def test_a_stuck_allowed_row_restarts_then_hits_the_pass_bound(
 
     report = engine.run_once(context)
 
-    assert report.status is RunStatus.BUDGET
+    assert report.status is RunStatus.FAILED
+    assert report.failure_code == FailureCode.ACTION_UNBOUND.value
+    assert report.passes == 1
     assert report.detail is not None
-    assert 'pass budget of 2 exhausted' in report.detail
-    assert "'Take the coins quiz' was allowed but had no dispatchable action" in report.detail
-    assert SurfaceRoute.SHORTCUT in cast(_Navigate, context.navigate).routes
-    assert any(event.get('event') == 'surface_restart' for event in _events(report))
+    assert "'Take the coins quiz' was allowed but its action could not be bound" in report.detail
+    assert SurfaceRoute.SHORTCUT not in cast(_Navigate, context.navigate).routes
+    assert not any(event.get('event') == 'surface_restart' for event in _events(report))
 
 
 def test_a_retryable_row_left_after_the_last_pass_ends_as_budget(
@@ -8325,7 +8330,7 @@ def test_six_sponsored_rounds_finish_in_one_run(
 
 
 @pytest.mark.slow
-def test_a_no_progress_loop_stops_after_two_idle_passes(
+def test_an_allowed_unbound_row_stops_with_a_named_parse_failure(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     full_roster: Roster,
@@ -8352,12 +8357,13 @@ def test_a_no_progress_loop_stops_after_two_idle_passes(
 
     report = engine.run_once(context)
 
-    assert report.status is RunStatus.BUDGET
-    assert report.passes == engine.MAX_NO_PROGRESS_PASSES
+    assert report.status is RunStatus.FAILED
+    assert report.failure_code == FailureCode.ACTION_UNBOUND.value
+    assert report.passes == 1
     assert report.detail is not None
-    assert 'no-progress pass(es)' in report.detail
-    assert "'Take the coins quiz' was allowed but had no dispatchable action" in report.detail
-    assert any(event.get('event') == 'surface_restart' for event in _events(report))
+    assert 'no-progress pass(es)' not in report.detail
+    assert "'Take the coins quiz' was allowed but its action could not be bound" in report.detail
+    assert not any(event.get('event') == 'surface_restart' for event in _events(report))
 
 
 def test_a_roster_with_nothing_left_completes_in_one_pass(

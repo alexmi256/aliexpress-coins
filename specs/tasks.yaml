@@ -271,6 +271,8 @@ allowed:
       - Turn on notifications
       - Enable notifications
       - Stay informed when rewards drop
+    card_subtitles:
+      - Never miss your daily check-in!
     category: notification
     wait_seconds: 0
     repeatable: false

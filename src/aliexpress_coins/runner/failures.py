@@ -22,6 +22,7 @@ frame_undecodable     perception  none        abort the run immediately (the dev
 app_logged_out        account     none        abort the run immediately, at first detection
 navigation_failed     route       none        the route's own warm re-entry; fall back and report
 surface_incomplete    route       none        the destination never rendered; no attempt is spent (#202)
+action_unbound        perception  none        stop with the unreadable card crop; never dispatch a guess
 popup_unclosable      control     none        abort the run immediately (never tap a guess)
 task_unverified       task        task x1     retry only when no action was taken; else report
 unexpected_screen     safety      none        fail a task on the third sighting; abort only if recovery fails
@@ -113,6 +114,7 @@ class FailureCode(StrEnum):
     APP_LOGGED_OUT = 'app_logged_out'
     NAVIGATION_FAILED = 'navigation_failed'
     SURFACE_INCOMPLETE = 'surface_incomplete'
+    ACTION_UNBOUND = 'action_unbound'
     POPUP_UNCLOSABLE = 'popup_unclosable'
     TASK_UNVERIFIED = 'task_unverified'
     UNEXPECTED_SCREEN = 'unexpected_screen'
@@ -214,6 +216,14 @@ FAILURE_TABLE: dict[FailureCode, FailureSpec] = {
         0,
         False,
         'The page opened by the task never finished rendering; the family was not billed an attempt.',
+    ),
+    FailureCode.ACTION_UNBOUND: FailureSpec(
+        FailureCode.ACTION_UNBOUND,
+        FailureStage.PERCEPTION,
+        RetryScope.NONE,
+        0,
+        False,
+        'A visible task row or control could not be bound to the other; the card crop is kept and no tap was issued.',
     ),
     FailureCode.POPUP_UNCLOSABLE: FailureSpec(
         FailureCode.POPUP_UNCLOSABLE,

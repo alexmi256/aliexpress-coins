@@ -136,6 +136,8 @@ __all__ = [
     'RosterRow',
     'RosterSplitFailure',
     'RosterStatus',
+    'UnboundAction',
+    'UnreadableCard',
     'UnrecognisedTask',
     'collect_roster',
     'diff_rosters',
@@ -323,6 +325,97 @@ class UnrecognisedTask:
             'action': self.action,
             'action_glyph': self.action,
             'badge': self.badge,
+            'card_geometry': geometry,
+            'card_box': geometry,
+            'surface': self.surface,
+            'crop': self.crop,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class UnboundAction:
+    """One visible task control that no roster row could own.
+
+    The action is evidence, not a tap target. Discovery records it so a visible
+    ``GO`` cannot disappear between frames: the card crop and the frame it came
+    from let an operator see which row failed to bind. ``title`` is the row's
+    best title read (``None`` when the action row had no legible title) and
+    ``row`` is the full OCR text of that row.
+    """
+
+    action: TextBox
+    row: str
+    title: str | None = None
+    key: str | None = None
+    card_box: Rect | None = None
+    surface: str | None = None
+    crop: str | None = None
+    frame: Snapshot | None = field(default=None, compare=False, repr=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, 'row', self.row.strip())
+
+    @property
+    def identity(self) -> str:
+        """Stable dedupe key across frames: card title/row plus control label."""
+        title = normalize(self.title) if self.title is not None else ''
+        return f'{title}::{normalize(self.row)}::{normalize(self.action.text)}::{self.key or ""}'
+
+    @property
+    def card_geometry(self) -> Rect | None:
+        """Alias for :attr:`card_box`, in ``(left, top, right, bottom)`` form."""
+        return self.card_box
+
+    def as_dict(self) -> dict[str, object]:
+        """Render the structured ``action_unbound`` event."""
+        geometry = None if self.card_box is None else list(self.card_box)
+        return {
+            'event': 'unbound_action',
+            'code': 'action_unbound',
+            'title': self.title,
+            'label': self.title,
+            'key': self.key,
+            'row': self.row,
+            'action': self.action.text,
+            'action_glyph': self.action.text,
+            'action_box': list(self.action.bbox),
+            'action_target': list(self.action.center),
+            'card_geometry': geometry,
+            'card_box': geometry,
+            'surface': self.surface,
+            'crop': self.crop,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class UnreadableCard:
+    """A catalogued title whose card copy could not be read around it.
+
+    The geometry is kept separately from :attr:`RosterEntry.card_box` because
+    there is no entry to attach it to: the title was recognised but no readable
+    card structure (subtitle, reward, badge or control) proved it.
+    """
+
+    title: str
+    key: str | None = None
+    card_box: Rect | None = None
+    surface: str | None = None
+    crop: str | None = None
+    frame: Snapshot | None = field(default=None, compare=False, repr=False)
+
+    @property
+    def identity(self) -> str:
+        geometry = '' if self.card_box is None else ','.join(str(value) for value in self.card_box)
+        return f'{normalize(self.title)}::{self.key or ""}::{geometry}'
+
+    def as_dict(self) -> dict[str, object]:
+        """Render the structured ``card_unreadable`` event."""
+        geometry = None if self.card_box is None else list(self.card_box)
+        return {
+            'event': 'card_unreadable',
+            'code': 'action_unbound',
+            'title': self.title,
+            'key': self.key,
             'card_geometry': geometry,
             'card_box': geometry,
             'surface': self.surface,
@@ -999,6 +1092,83 @@ def infer_timed_task(entry: RosterEntry) -> TaskDecision | None:
     )
 
 
+def _merge_unbound_actions(actions: Iterable[UnboundAction]) -> tuple[UnboundAction, ...]:
+    """Union unbound controls by card identity, keeping the richest evidence."""
+    merged: dict[str, UnboundAction] = {}
+    for action in actions:
+        identity = action.identity
+        existing = merged.get(identity)
+        if existing is None:
+            merged[identity] = action
+            continue
+        if (existing.frame is None and action.frame is not None) or (
+            existing.card_box is None and action.card_box is not None
+        ):
+            merged[identity] = action
+    return tuple(merged.values())
+
+
+def _reconcile_unbound_actions(
+    entries: Sequence[RosterEntry],
+    actions: Sequence[UnboundAction],
+) -> tuple[UnboundAction, ...]:
+    """Drop a control another sampled frame bound to the same card.
+
+    A frame can show the title before its control; the next frame (or the same
+    scroll position after settling) binds the two. The descriptor from the
+    earlier frame is then evidence that was resolved, not an unbound action.
+    A split failure deliberately withholds an action, so its entry has no
+    action and the descriptor survives until the conflict is settled.
+    """
+    live_actions = {entry.action for entry in entries if entry.action is not None}
+    live_titles = {normalize(entry.title) for entry in entries if entry.action is not None}
+    kept: list[UnboundAction] = []
+    for action in _merge_unbound_actions(actions):
+        if action.action in live_actions:
+            continue
+        if action.title is not None and normalize(action.title) in live_titles:
+            continue
+        kept.append(action)
+    return tuple(kept)
+
+
+def _unbound_actions_in_frame(
+    snapshot: Snapshot,
+    rows: Sequence[Row],
+    action_labels: Sequence[str],
+    assigned_actions: Collection[TextBox],
+    catalogue: TaskCatalogue,
+    *,
+    excluded_ids: Collection[int] = (),
+) -> tuple[UnboundAction, ...]:
+    """Name every visible action in one frame that no row has owned yet.
+
+    The count check already notices a mismatch; this keeps the control itself
+    (with the row and card geometry around it) so the run can save a crop and
+    report the parse failure instead of dropping the evidence. A split-failure
+    orphan is excluded: that control already has a named conflict and must stay
+    withheld without being counted twice.
+    """
+    unbound: list[UnboundAction] = []
+    for row in rows:
+        action = find_action_in_row(row, action_labels)
+        if action is None or action in assigned_actions or id(action) in excluded_ids:
+            continue
+        title, subtitle = _title_and_subtitle(row, action, action_labels)
+        decision = catalogue.decide(title, subtitle=subtitle) if title is not None else None
+        unbound.append(
+            UnboundAction(
+                action=action,
+                row=row.text,
+                title=title,
+                key=decision.rule if decision is not None else None,
+                card_box=_card_rect(row.boxes, snapshot),
+                frame=snapshot,
+            ),
+        )
+    return tuple(unbound)
+
+
 @dataclass(frozen=True, slots=True)
 class Roster:
     """The ordered result of reading one task surface."""
@@ -1014,6 +1184,13 @@ class Roster:
     visible_action_count: int = 0
     unassigned_action_count: int = 0
     """Visible actions no entry owns, including unrecovered split-failure orphans (#185)."""
+    unbound_actions: tuple[UnboundAction, ...] = ()
+    """Every visible task control no row could bind, with its card evidence.
+
+    This is the explicit list behind ``unassigned_action_count``. A control is
+    removed when any sampled frame binds it to the same card title or action
+    box, so the list never reports an action the final roster can dispatch.
+    """
     split_failures: tuple[RosterSplitFailure, ...] = ()
     scroll_count: int = 0
     scroll_attempts: int = 0
@@ -1030,6 +1207,8 @@ class Roster:
     be at its top.
     """
     unreadable_count: int = 0
+    unreadable_cards: tuple[UnreadableCard, ...] = ()
+    """Recognised titles whose card copy could not be read, with crop geometry."""
     card_structure_failures: int = 0
     card_structure_titles: tuple[str, ...] = ()
     card_structure_keys: tuple[str | None, ...] = ()
@@ -1103,6 +1282,8 @@ class Roster:
         object.__setattr__(self, 'entries', tuple(self.entries))
         object.__setattr__(self, 'routes_taken', tuple(self.routes_taken))
         object.__setattr__(self, 'variants_seen', tuple(self.variants_seen))
+        object.__setattr__(self, 'unbound_actions', tuple(self.unbound_actions))
+        object.__setattr__(self, 'unreadable_cards', tuple(self.unreadable_cards))
         object.__setattr__(self, 'split_failures', tuple(self.split_failures))
         object.__setattr__(self, 'card_structure_titles', tuple(self.card_structure_titles))
         object.__setattr__(self, 'card_structure_keys', tuple(self.card_structure_keys))
@@ -1144,18 +1325,35 @@ class Roster:
         object.__setattr__(self, 'card_structure_failures', failures)
         object.__setattr__(self, 'card_structure_titles', titles)
         object.__setattr__(self, 'card_structure_keys', keys)
+        failure_titles = {normalize(title) for title in titles}
+        failure_keys = {key for key in keys if key is not None}
+        object.__setattr__(
+            self,
+            'unreadable_cards',
+            tuple(
+                card
+                for card in self.unreadable_cards
+                if normalize(card.title) in failure_titles or (card.key is not None and card.key in failure_keys)
+            ),
+        )
         split_failures = _merge_split_failures(self.split_failures)
         split_failures = _attribute_split_actions(self.entries, split_failures)
         split_failures = _settle_split_attributions(self.entries, split_failures, self.settled_families)
         entries = _withhold_split_actions(self.entries, split_failures)
         object.__setattr__(self, 'entries', entries)
         object.__setattr__(self, 'split_failures', split_failures)
+        unbound = _reconcile_unbound_actions(entries, self.unbound_actions)
+        object.__setattr__(self, 'unbound_actions', unbound)
         orphaned = len({_split_failure_identity(failure) for failure in split_failures if not failure.recovered})
         if orphaned > self.unassigned_action_count:
             # An unrecovered split owns an action no row can be shown to own.
             # A merged frame can otherwise restore the action elsewhere and
             # recompute this count to zero, contradicting the failure beside it.
             object.__setattr__(self, 'unassigned_action_count', orphaned)
+        if len(unbound) > self.unassigned_action_count:
+            # The explicit unbound list and the count must tell the same story:
+            # a visible control with no row is never silently dropped.
+            object.__setattr__(self, 'unassigned_action_count', len(unbound))
         _assert_roster_consistent(self)
 
     @property
@@ -1442,6 +1640,8 @@ class Roster:
             'scroll_surface_unconfirmed': self.scroll_surface_unconfirmed,
             'scroll_start_unconfirmed': self.scroll_start_unconfirmed,
             'unreadable_count': self.unreadable_count,
+            'unbound_actions': [action.as_dict() for action in self.unbound_actions],
+            'unreadable_cards': [card.as_dict() for card in self.unreadable_cards],
             'card_structure_failures': self.card_structure_failures,
             'card_structure_titles': list(self.card_structure_titles),
             'reconciled_families': list(self.reconciled_families),
@@ -2768,6 +2968,7 @@ def enumerate_roster(
     unreadable = 0
     card_failure_titles: list[str] = []
     card_failure_keys: list[str | None] = []
+    unreadable_cards: list[UnreadableCard] = []
     if streak_entry is not None and (streak_entry.action is not None or visible_action_count > 0):
         entries.append(streak_entry)
         seen.add(normalize(streak_entry.title))
@@ -2811,6 +3012,14 @@ def enumerate_roster(
                 ):
                     card_failure_titles.append(found[0])
                     card_failure_keys.append(found[2].rule)
+                    unreadable_cards.append(
+                        UnreadableCard(
+                            title=found[0],
+                            key=found[2].rule,
+                            card_box=_card_rect(row.boxes, snapshot),
+                            frame=snapshot,
+                        ),
+                    )
                 elif found is None:
                     # A wrapped title whose continuation line is unreadable is
                     # still a partly read card, not an absent one (#189).
@@ -2818,6 +3027,14 @@ def enumerate_roster(
                     if prefix is not None:
                         card_failure_titles.append(prefix)
                         card_failure_keys.append(catalogue.decide(prefix).rule)
+                        unreadable_cards.append(
+                            UnreadableCard(
+                                title=prefix,
+                                key=catalogue.decide(prefix).rule,
+                                card_box=_card_rect(row.boxes, snapshot),
+                                frame=snapshot,
+                            ),
+                        )
                 continue
             identity = normalize(claimed.title)
             if not identity or identity in seen:
@@ -2941,8 +3158,17 @@ def enumerate_roster(
         default_deny_reason=catalogue.default_deny_reason,
         visible_action_count=visible_action_count,
         unassigned_action_count=max(len(orphan_actions), visible_action_count - len(assigned_actions)),
+        unbound_actions=_unbound_actions_in_frame(
+            snapshot,
+            expanded,
+            action_labels,
+            assigned_actions,
+            catalogue,
+            excluded_ids=orphan_actions,
+        ),
         split_failures=recorded_failures,
         unreadable_count=unreadable,
+        unreadable_cards=tuple(unreadable_cards),
         card_structure_failures=len(card_failure_titles),
         card_structure_titles=tuple(card_failure_titles),
         card_structure_keys=tuple(card_failure_keys),
@@ -3083,6 +3309,12 @@ def collect_roster(
         # Return to the top with the same viewport-relative gesture. One extra
         # swipe is allowed to prove the top is stable; the bound is the number
         # of revealing swipes plus that proof.
+        #
+        # The restore frames are sampled too. On the restyled 2026-12-04 layout
+        # a card title sits below the fold while its GO is visible at the next
+        # scroll position; the downward swipe can skip over the frame that
+        # carries both. The same card is then bound across frames by title and
+        # geometry rather than being left as a title without a control (#226).
         frame = current
         for _ in range(revealing_scrolls + 1):
             scrolls.append(_roster_swipe(controller, frame, down=False))
@@ -3094,6 +3326,15 @@ def collect_roster(
                 break
             if difference <= STABLE_FRAME_MAX_DIFFERENCE:
                 break
+            rosters.append(
+                enumerate_roster(
+                    after,
+                    catalogue,
+                    route=route,
+                    action_labels=action_labels,
+                    settled_families=settled_families,
+                ),
+            )
             frame = after
         else:
             # The restore bound ran out without a stable top frame.
@@ -3198,11 +3439,20 @@ def merge_rosters(accumulated: Roster | None, current: Roster) -> Roster:
     confirmed = tuple(dict.fromkeys((*accumulated.confirmed_claims, *current.confirmed_claims)))
     withdrawn = tuple(dict.fromkeys((*accumulated.withdrawn_families, *current.withdrawn_families)))
     split_failures = _merge_split_failures((*accumulated.split_failures, *current.split_failures))
+    bound, unbound_actions = _bind_unbound_actions(
+        _apply_card_titles(
+            _bind_family_entries(tuple(entries[identity] for identity in order)),
+            (*accumulated.unreadable_cards, *current.unreadable_cards),
+        ),
+        (*accumulated.unbound_actions, *current.unbound_actions),
+    )
     return replace(
         current,
-        entries=tuple(entries[identity] for identity in order),
+        entries=bound,
         visible_action_count=max(accumulated.visible_action_count, current.visible_action_count),
         unassigned_action_count=max(accumulated.unassigned_action_count, current.unassigned_action_count),
+        unbound_actions=unbound_actions,
+        unreadable_cards=tuple(dict.fromkeys((*accumulated.unreadable_cards, *current.unreadable_cards))),
         split_failures=split_failures,
         card_structure_failures=card_failures,
         card_structure_titles=card_titles,
@@ -3391,6 +3641,111 @@ def _merged_card_structure(rosters: Sequence[Roster]) -> tuple[int, tuple[str, .
     return len(titles) + untitled, titles, keys
 
 
+def _bind_family_entries(entries: Sequence[RosterEntry]) -> tuple[RosterEntry, ...]:
+    """Join two readings of one allowed family into the strongest row.
+
+    The restyled sheet can show a row's title on one sampled frame and its
+    control on another. The card reader then produces two catalogue-matching
+    entries for the same family, or a title-only entry beside the action row.
+    Identity is the catalogue key, not the OCR title: the action frame may only
+    have the subtitle alias, while the title frame carries the rendered title.
+    The first-seen title and copy are kept; the live action is attached to it.
+    """
+    merged: list[RosterEntry] = []
+    position: dict[str, int] = {}
+    for entry in entries:
+        key = entry.key
+        if not entry.allowed or key is None:
+            merged.append(entry)
+            continue
+        index = position.get(key)
+        if index is None:
+            position[key] = len(merged)
+            merged.append(entry)
+            continue
+        merged[index] = _combine_family_reads(merged[index], entry)
+    return tuple(merged)
+
+
+def _combine_family_reads(previous: RosterEntry, current: RosterEntry) -> RosterEntry:
+    """Attach a live action from one frame to the title card read in another."""
+    if previous.dispatch_target is None and not previous.claimed and current.dispatch_target is not None:
+        return replace(
+            previous,
+            action=current.action,
+            row=current.row,
+            progress=previous.progress or current.progress,
+            card_box=previous.card_box or current.card_box,
+            frame=current.frame,
+            claimed=False,
+            claim_samples=0,
+        )
+    return _merge_entries(previous, current)
+
+
+def _apply_card_titles(
+    entries: Sequence[RosterEntry],
+    cards: Sequence[UnreadableCard],
+) -> tuple[RosterEntry, ...]:
+    """Use a title-only card's rendered title on the frame that found its action.
+
+    A frame can show the complete title with no control; a later frame can show
+    the control and only the subtitle alias. The family key joins them, and the
+    earlier frame's title is the rendered label an executor should search for.
+    """
+    titles = {
+        card.key: card.title
+        for card in cards
+        if card.key is not None and card.title and any(entry.key == card.key for entry in entries)
+    }
+    if not titles:
+        return tuple(entries)
+    return tuple(
+        replace(entry, title=titles[entry.key])
+        if entry.key is not None
+        and entry.key in titles
+        and _whole_known_title(entry.title) is None
+        and normalize(titles[entry.key]) != normalize(entry.title)
+        else entry
+        for entry in entries
+    )
+
+
+def _unbound_matches_entry(action: UnboundAction, entry: RosterEntry) -> bool:
+    """Whether an unbound control provably belongs to ``entry``'s family."""
+    if not entry.allowed or entry.claimed or entry.action is not None or entry.key is None:
+        return False
+    if action.key is not None and action.key == entry.key:
+        return True
+    folded = normalize(action.row)
+    labels = [entry.title, *(entry.spec.label_patterns if entry.spec is not None else ())]
+    return any(label and normalize(label) in folded for label in labels)
+
+
+def _bind_unbound_actions(
+    entries: Sequence[RosterEntry],
+    actions: Sequence[UnboundAction],
+) -> tuple[tuple[RosterEntry, ...], tuple[UnboundAction, ...]]:
+    """Attach each provably owned action to its row; keep the rest unbound."""
+    bound = list(entries)
+    remaining: list[UnboundAction] = []
+    for action in actions:
+        index = next((position for position, entry in enumerate(bound) if _unbound_matches_entry(action, entry)), None)
+        if index is None:
+            remaining.append(action)
+            continue
+        entry = bound[index]
+        bound[index] = replace(
+            entry,
+            action=action.action,
+            card_box=entry.card_box or action.card_box,
+            frame=action.frame or entry.frame,
+            claimed=False,
+            claim_samples=0,
+        )
+    return tuple(bound), tuple(remaining)
+
+
 def _merge_frame_rosters(rosters: Sequence[Roster]) -> Roster:
     """Merge per-frame reads by title, in first-seen order."""
     if not rosters:
@@ -3411,13 +3766,22 @@ def _merge_frame_rosters(rosters: Sequence[Roster]) -> Roster:
     settled = tuple(dict.fromkeys(key for roster in rosters for key in roster.settled_families))
     confirmed = tuple(dict.fromkeys(key for roster in rosters for key in roster.confirmed_claims))
     withdrawn = tuple(dict.fromkeys(key for roster in rosters for key in roster.withdrawn_families))
+    bound, unbound_actions = _bind_unbound_actions(
+        _apply_card_titles(
+            _bind_family_entries(tuple(entries[identity] for identity in order)),
+            tuple(card for roster in rosters for card in roster.unreadable_cards),
+        ),
+        tuple(action for roster in rosters for action in roster.unbound_actions),
+    )
     return Roster(
-        entries=tuple(entries[identity] for identity in order),
+        entries=bound,
         route=first.route,
         catalogue_version=first.catalogue_version,
         default_deny_reason=first.default_deny_reason,
         visible_action_count=max((roster.visible_action_count for roster in rosters), default=0),
         unassigned_action_count=max((roster.unassigned_action_count for roster in rosters), default=0),
+        unbound_actions=unbound_actions,
+        unreadable_cards=tuple(card for roster in rosters for card in roster.unreadable_cards),
         split_failures=failures,
         card_structure_failures=card_failures,
         card_structure_titles=card_titles,
@@ -4233,6 +4597,20 @@ def _row_has_text(row: Row, label: str) -> bool:
     )
 
 
+def _title_phrase_is_title_case(text: str, title: str) -> bool:
+    """Whether ``title`` appears in ``text`` as a title, not a lowercase phrase.
+
+    The restyled 2026-12-04 card says ``Never miss your daily check-in!``. That
+    lowercase sentence contains the words of the ``Daily check-in`` task title,
+    but it is the notifications card's own subtitle, not a swallowed row. A
+    genuine merged title keeps the app's title casing (``Turn on
+    notifications``, ``Prize Land``), so requiring the matched phrase to start
+    with a capital separates the two without lowering the split guard.
+    """
+    pattern = re.compile(rf'(?<!\w){re.escape(title)}(?!\w)', re.IGNORECASE)
+    return any(match.group()[:1].isupper() for match in pattern.finditer(text))
+
+
 def _known_title_in_text(text: str, *, exclude: str | None = None, embedded: bool = False) -> str | None:
     """Return a measured task title named by OCR copy.
 
@@ -4242,16 +4620,13 @@ def _known_title_in_text(text: str, *, exclude: str | None = None, embedded: boo
     ``Water your tree in Prize Land`` mentions a mini-app tile without being a
     title box, and must not be split as one.
     """
-    haystack = normalize(text)
     for title in _KNOWN_ROW_TITLES:
         if exclude is not None and normalize(title) == normalize(exclude):
             continue
         if similarity(title, text) >= 0.9:
             return title
-        if embedded:
-            needle = normalize(title)
-            if f' {needle} ' in f' {haystack} ':
-                return title
+        if embedded and _title_phrase_is_title_case(text, title):
+            return title
     return None
 
 

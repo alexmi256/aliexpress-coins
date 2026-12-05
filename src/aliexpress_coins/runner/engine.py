@@ -1246,6 +1246,7 @@ def run_once(
             report.roster = roster.as_dict()
             _record_roster_diagnostics(roster, log)
             _record_unrecognised_tasks(report, artifacts, roster, log)
+            _record_unbound_evidence(report, artifacts, roster, log)
             report.surface = roster.surface_variant.value if roster.surface_variant is not None else None
             gate.surface = report.surface
             report.write()
@@ -1320,6 +1321,7 @@ def run_once(
                     coverage.record_failure()
                     return False
                 _record_unrecognised_tasks(report, artifacts, observation.roster, log)
+                _record_unbound_evidence(report, artifacts, observation.roster, log)
                 reconcile_pass(observation.roster, sample=observation.sequence)
                 union_roster = merge_rosters(union_roster, observation.roster)
                 coverage.record(observation.roster, union_roster)
@@ -1431,6 +1433,20 @@ def run_once(
                     current_dispatchable,
                     pass_start_dispatchable,
                 )
+                if not current_dispatchable:
+                    unbound_detail = _unbound_parse_detail(
+                        current,
+                        context.state,
+                        settled=settled,
+                        blocked=blocked,
+                        blacklisted=blacklist,
+                    )
+                    if unbound_detail is not None:
+                        _record_unbound_evidence(report, artifacts, current, log)
+                        status = RunStatus.FAILED
+                        detail = unbound_detail
+                        report.record_failure(failure(FailureCode.ACTION_UNBOUND, detail=unbound_detail))
+                        break
                 # Keep the latest sample's entries and unreadable count so a
                 # titleless partial render still restarts (#137); use the
                 # reconciled union for card failures so a stale bare title
@@ -1914,6 +1930,7 @@ def run_once(
                 report.roster = final_roster.as_dict()
                 _record_roster_diagnostics(final_roster, log)
                 _record_unrecognised_tasks(report, artifacts, final_roster, log)
+                _record_unbound_evidence(report, artifacts, final_roster, log)
                 report.surface = (
                     final_roster.surface_variant.value if final_roster.surface_variant is not None else report.surface
                 )
@@ -4141,6 +4158,47 @@ def _warn_pass_ceiling(config: RunConfig, catalogue: TaskCatalogue, log: logging
     )
 
 
+def _unbound_parse_detail(
+    roster: Roster | None,
+    state: DailyStateStore,
+    *,
+    settled: set[str],
+    blocked: set[str],
+    blacklisted: Mapping[str, int],
+) -> str | None:
+    """Name an allowed row or visible control that no card could bind.
+
+    This is a parse failure, not an idle pass. The run must stop with a code
+    rather than sweep the same unreadable sheet until the no-progress bound
+    (#226). Claimed rows, exhausted families, policy-excluded categories and
+    rows another layer already settled are not unfinished work.
+    """
+    if roster is None:
+        return None
+    problems: list[str] = []
+    for entry in _ordered_entries(roster.entries):
+        if not entry.allowed or entry.spec is None or entry.spec.category not in _EXECUTORS:
+            continue
+        if entry.claimed:
+            continue
+        identity = _identity(entry)
+        if identity in settled or identity in blocked or identity in blacklisted:
+            continue
+        if state.count(entry.spec.key) >= entry.spec.max_per_run:
+            continue
+        if entry.dispatch_target is None:
+            problems.append(f'{entry.title!r} was allowed but its action could not be bound')
+    for action in roster.unbound_actions:
+        label = action.title or action.row or action.action.text
+        problems.append(f'a visible {action.action.text!r} control on {label!r} was not bound to a row')
+    for card in roster.unreadable_cards:
+        if card.key is not None and (card.key in settled or card.key in blocked or card.key in blacklisted):
+            continue
+        problems.append(f'{card.title!r} had no readable card structure')
+    unique = tuple(dict.fromkeys(problems))
+    return '; '.join(unique) if unique else None
+
+
 def _stuck_row_reason(
     roster: Roster | None,
     state: DailyStateStore,
@@ -5773,6 +5831,67 @@ def _record_unrecognised_tasks(
         event = recorded.as_dict()
         event.pop('event', None)
         log.warning('%s', _event('unrecognised_task', **event))
+
+
+def _record_unbound_evidence(
+    report: RunReport,
+    artifacts: ArtifactStore,
+    roster: Roster,
+    log: logging.Logger,
+    *,
+    surface: str | None = None,
+) -> None:
+    """Save the crop for every control or card that could not bind.
+
+    A visible ``GO`` is never silently dropped: it is either on a roster entry
+    or recorded here with the frame and card geometry that carried it. The same
+    evidence is kept for a recognised title whose card structure was unreadable,
+    which is how a bottom-edge row that never joined its action is explained
+    instead of disappearing between frames (#226).
+    """
+    surface_name = surface or (roster.surface_variant.value if roster.surface_variant is not None else None)
+    for action in roster.unbound_actions:
+        crop_name: str | None = None
+        if action.frame is not None and action.card_box is not None:
+            index = len(report.unbound_actions) + 1
+            stem = _crop_slug(action.title or action.row or action.action.text)
+            crop_name = f'unbound-action-{index:02d}-{stem}'
+            try:
+                paths = artifacts.write(action.frame.crop(action.card_box), crop_name)
+                report.record_shot(crop_name, paths.image)
+                crop_name = str(paths.image.relative_to(report.run_dir))
+            except Exception as exc:
+                detail = f'{crop_name}: {type(exc).__name__}: {exc}'
+                report.record_artifact_error(detail)
+                log.warning('%s', _event('artifact_write_failed', detail=detail))
+                crop_name = None
+        recorded = replace(action, surface=surface_name, crop=crop_name)
+        if not report.record_unbound_action(recorded.as_dict(), identity=action.identity):
+            continue
+        event = recorded.as_dict()
+        event.pop('event', None)
+        log.warning('%s', _event('unbound_action', **event))
+
+    for card in roster.unreadable_cards:
+        crop_name = None
+        if card.frame is not None and card.card_box is not None:
+            index = len(report.unreadable_cards) + 1
+            crop_name = f'card-unreadable-{index:02d}-{_crop_slug(card.title)}'
+            try:
+                paths = artifacts.write(card.frame.crop(card.card_box), crop_name)
+                report.record_shot(crop_name, paths.image)
+                crop_name = str(paths.image.relative_to(report.run_dir))
+            except Exception as exc:
+                detail = f'{crop_name}: {type(exc).__name__}: {exc}'
+                report.record_artifact_error(detail)
+                log.warning('%s', _event('artifact_write_failed', detail=detail))
+                crop_name = None
+        recorded_card = replace(card, surface=surface_name, crop=crop_name)
+        if not report.record_unreadable_card(recorded_card.as_dict(), identity=card.identity):
+            continue
+        event = recorded_card.as_dict()
+        event.pop('event', None)
+        log.warning('%s', _event('card_unreadable', **event))
 
 
 def _crop_slug(label: str) -> str:
