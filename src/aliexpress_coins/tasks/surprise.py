@@ -96,9 +96,11 @@ __all__ = [
     'DEFAULT_RETURN_ATTEMPTS',
     'DEFAULT_RETURN_INTERVAL',
     'DEFAULT_RETURN_TIMEOUT',
+    'DEFAULT_ROUND_TIMEOUT',
     'DEFAULT_TILE_TIMEOUT',
     'MAX_INERT_TAPS',
     'MAX_LOST_GRID_RECOVERIES',
+    'MAX_RETREATS_PER_ROUND',
     'MAX_ROUNDS',
     'MAX_TAPS_PER_ROUND',
     'MISSION_COMPLETED',
@@ -196,6 +198,15 @@ the independent positive signal. A badge that is still unchanged at the bound
 fails the task instead of being recorded optimistically (#100).
 """
 
+DEFAULT_ROUND_TIMEOUT = 120.0
+"""The wall-clock bound for one round's tile walk.
+
+A completed measured round took about 67-77 s (three product pages, their BACKs
+and the counter reads), so this leaves room for a slow render. It stops the
+2026-12-05 shape, where six product pages and their waits spent ~200 s without
+moving the counter (#218). Scrolling is separately bounded by ``MAX_SCROLLS``.
+"""
+
 DEFAULT_RETURN_TIMEOUT = 20.0
 """How long one shortcut re-entry may take to show the coin-page markers."""
 
@@ -214,6 +225,16 @@ MAX_TAPS_PER_ROUND = 12
 Three distinct products are the target; the budget leaves room for inert
 tiles, a scroll and the one reset retry, but a grid that cannot produce a
 credit stops instead of tapping forever.
+"""
+
+MAX_RETREATS_PER_ROUND = 5
+"""The most product pages one round may open without a counter advance.
+
+Three product pages are the normal cost of a round (one per credited product).
+The measured reset path can need two inert products before it finds three that
+credit, so five is the honest ceiling. Six pages is a search, not a retreat, and
+the 2026-12-05 run spent ~200 s on that shape (#218). Reaching this cap ends the
+round with ``retreat_budget`` instead of trying more tiles.
 """
 
 MAX_INERT_TAPS = 2
@@ -274,9 +295,18 @@ one fraction rather than two copies of the same number (issue #42).
 _PRICE = re.compile(r'(?:C\$|US\s*\$|CS|\$)\s*\d', re.IGNORECASE)
 """A line carrying a price or a discount percentage is not a product title."""
 
+_NON_PRODUCT_EXACT: frozenset[str] = frozenset({'coin', 'coins'})
+"""Header continuation lines, not product titles.
+
+The restyled grid wraps ``Tap 3 items on this page to earn 5`` onto a second
+line that OCR returns as ``coins``. Its top sits below the first subtitle line,
+so it was being tapped as the first product tile (#218).
+"""
+
 _NON_PRODUCT_PARTS: tuple[str, ...] = (
     'browse surprise items',
     'tap 3 items',
+    'earn 5',
     'free shipping',
     'black friday',
     'choice',
@@ -423,6 +453,10 @@ class RoundRecord:
     retreats: int = 0
     lost_surfaces: int = 0
     retreat_labels: tuple[str, ...] = ()
+    failure: str | None = None
+    """The structured fact that ended the round, when it did not complete."""
+    counter_unit: str = 'page_taps'
+    """The unit this record measured; the roster row counts rounds, not taps (#218)."""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, 'items', tuple(self.items))
@@ -467,6 +501,8 @@ class RoundRecord:
             'retreats': self.retreats,
             'lost_surfaces': self.lost_surfaces,
             'retreat_labels': list(self.retreat_labels),
+            'failure': self.failure,
+            'counter_unit': self.counter_unit,
         }
 
 
@@ -586,6 +622,8 @@ class SurpriseResult:
             'done_today_after': self.done_today_after,
             'rounds': self.rounds,
             'round_records': [item.as_dict() for item in self.round_records],
+            'counter_unit': 'page_taps',
+            'roster_unit': 'rounds',
             'counter_deltas': list(self.counter_deltas),
             'skipped_dangerous': list(self.skipped_dangerous),
             'rule_path': self.rule_path,
@@ -826,13 +864,20 @@ def _counter_ocr() -> OcrEngine:
 
 
 def _counter_from_boxes(boxes: Sequence[TextBox], total: int) -> CounterState | None:
-    for box in boxes:
-        match = _COUNTER.search(unicodedata.normalize('NFKC', box.text))
-        if match is not None:
-            done = int(match.group('done'))
-            found_total = int(match.group('total'))
-            if found_total > 0 and done <= found_total:
-                return CounterState(completed=done, total=found_total, box=box)
+    # The 2026-12-05 restyle prints the pill as two OCR boxes (``3`` and
+    # ``/3``) instead of one ``3/3``. Join the crop's boxes in reading order so
+    # that shape still reads as the page counter (#218).
+    ordered = sorted(boxes, key=lambda box: (box.center[0], box.center[1]))
+    joined = ' '.join(unicodedata.normalize('NFKC', box.text) for box in ordered)
+    match = _COUNTER.search(joined)
+    if match is not None:
+        done = int(match.group('done'))
+        found_total = int(match.group('total'))
+        if found_total > 0 and done <= found_total:
+            source = next(
+                candidate for candidate in ordered if str(done) in unicodedata.normalize('NFKC', candidate.text)
+            )
+            return CounterState(completed=done, total=found_total, box=source)
 
     digits = [box for box in boxes if _BARE_DIGIT.match(unicodedata.normalize('NFKC', box.text))]
     if len(digits) == 2:
@@ -922,6 +967,7 @@ def run_surprise_task(
     exit_timeout: float = DEFAULT_EXIT_TIMEOUT,
     counter_timeout: float = DEFAULT_COUNTER_TIMEOUT,
     tile_timeout: float = DEFAULT_TILE_TIMEOUT,
+    round_timeout: float = DEFAULT_ROUND_TIMEOUT,
     badge_timeout: float = DEFAULT_BADGE_TIMEOUT,
     interval: float = DEFAULT_INTERVAL,
     return_timeout: float = DEFAULT_RETURN_TIMEOUT,
@@ -981,6 +1027,8 @@ def run_surprise_task(
         raise ValueError(f'counter_timeout must be positive, got {counter_timeout!r}')
     if tile_timeout <= 0:
         raise ValueError(f'tile_timeout must be positive, got {tile_timeout!r}')
+    if round_timeout <= 0:
+        raise ValueError(f'round_timeout must be positive, got {round_timeout!r}')
     if badge_timeout <= 0:
         raise ValueError(f'badge_timeout must be positive, got {badge_timeout!r}')
     if interval <= 0:
@@ -1224,6 +1272,7 @@ def run_surprise_task(
                 exit_timeout=exit_timeout,
                 counter_timeout=counter_timeout,
                 tile_timeout=tile_timeout,
+                round_timeout=round_timeout,
                 return_timeout=return_timeout,
                 return_interval=return_interval,
                 return_attempts=return_attempts,
@@ -1436,7 +1485,7 @@ def run_surprise_task(
             entry.title,
             SurpriseOutcome.FAILED,
             verification=_failure_verification(round_records[-1]),
-            detail=round_records[-1].detail,
+            detail=_failure_detail(round_records[-1], badge_before),
             limit=limit,
             done_before=done_before,
             done_after=state.count(spec.key),
@@ -1492,6 +1541,7 @@ def _run_round(
     exit_timeout: float,
     counter_timeout: float,
     tile_timeout: float,
+    round_timeout: float = DEFAULT_ROUND_TIMEOUT,
     interval: float,
     settle: float,
     back: Callable[[], None] | None,
@@ -1536,6 +1586,8 @@ def _run_round(
     baseline_unknown = False
     last_miss: tuple[int, int] | None = None
     stop: str | None = None
+    failure_code: str | None = None
+    round_deadline = clock() + round_timeout
     detail = 'the round counter advanced to its target'
 
     def _reset_after_recovery(reentered: CounterState | None) -> None:
@@ -1558,7 +1610,17 @@ def _run_round(
 
     if first is None:
         return (
-            RoundRecord(index, None, None, total, 0, mode, False, 'the round counter could not be read'),
+            RoundRecord(
+                index,
+                None,
+                None,
+                total,
+                0,
+                mode,
+                False,
+                'the round counter could not be read',
+                failure='counter_unreadable',
+            ),
             current,
             None,
         )
@@ -1613,8 +1675,26 @@ def _run_round(
             before = counter.completed
             if round_taps == 0 and not mission_seen:
                 detail = 'the round counter was complete but no tile was opened; no completion was proven'
+                failure_code = 'tile_not_opened'
             else:
                 detail = 'the round counter advanced to its target'
+            break
+
+        if clock() >= round_deadline:
+            failure_code = 'round_budget'
+            detail = _round_budget_detail(round_timeout, before, total, round_taps, scrolls)
+            break
+
+        if product_retreats >= MAX_RETREATS_PER_ROUND:
+            failure_code = 'retreat_budget'
+            detail = _retreat_budget_detail(
+                before,
+                total,
+                round_taps,
+                scrolls,
+                product_retreats,
+                round_timeout,
+            )
             break
 
         if (
@@ -1675,6 +1755,7 @@ def _run_round(
 
         if round_taps >= MAX_TAPS_PER_ROUND:
             detail = _round_stall_detail(last_miss, total, f'the round used its {MAX_TAPS_PER_ROUND}-tap budget')
+            failure_code = 'progress_unchanged' if last_miss is not None else 'counter_stalled'
             break
 
         tracker = task_tried if mode == RULE_PATH_RESET else round_tried
@@ -1733,12 +1814,13 @@ def _run_round(
                     'the freshly opened grid showed no product tile after the settle; '
                     'no tile was opened and the counter did not advance'
                 )
+                failure_code = 'tile_not_opened'
             else:
-                detail = _round_stall_detail(
-                    last_miss,
-                    total,
-                    'no unopened product tile was available and the grid could not be scrolled further',
-                )
+                # The grid legitimately offered no tile this round could open.
+                # That is not a stalled counter: name the tile/scroll facts so
+                # an exhausted grid is never reported as a counter fault (#218).
+                detail = _grid_exhausted_detail(current, before, total, round_taps, scrolls)
+                failure_code = 'grid_exhausted'
             break
 
         taps.append(
@@ -2062,6 +2144,7 @@ def _run_round(
             retreats=product_retreats,
             lost_surfaces=lost_surfaces,
             retreat_labels=tuple(retreat_labels),
+            failure=failure_code,
         ),
         current,
         stop,
@@ -2416,6 +2499,66 @@ def _round_stall_detail(last_miss: tuple[int, int] | None, total: int, fallback:
         return fallback
     expected, observed = last_miss
     return f'progress_unchanged: expected {expected}/{total}, saw {observed}/{total}'
+
+
+def _counter_read_text(before: int | None, total: int) -> str:
+    """Render the page tap counter, or say it could not be read."""
+    return 'unreadable' if before is None else f'{before}/{total}'
+
+
+def _grid_exhausted_detail(
+    snapshot: Snapshot,
+    before: int | None,
+    total: int,
+    taps: int,
+    scrolls: int,
+) -> str:
+    """Name the tiles, scrolls and page counter that ended an exhausted grid.
+
+    The report has to say what was observed, not which code path ran. It also
+    separates the page's tap counter (``N/3`` taps) from the roster row's round
+    counter (``N/2`` rounds), which the old ``counter_stalled`` label blurred
+    (#218).
+    """
+    tiles = len(find_surprise_tiles(snapshot))
+    return (
+        f'grid_exhausted: no unopened product tile remained after {scrolls} scroll(s); '
+        f'the grid showed {tiles} readable tile(s), {taps} product page(s) were opened and '
+        f'the page tap counter read {_counter_read_text(before, total)} '
+        f'(the roster row counts rounds, not page taps); no completion was recorded'
+    )
+
+
+def _round_budget_detail(
+    round_timeout: float,
+    before: int | None,
+    total: int,
+    taps: int,
+    scrolls: int,
+) -> str:
+    """Name the round bound and the observed progress it cut off."""
+    return (
+        f'round_budget: the {round_timeout:g}s round budget was spent after {taps} product page(s) '
+        f'and {scrolls} scroll(s); the page tap counter read {_counter_read_text(before, total)} '
+        f'(the roster row counts rounds, not page taps); no completion was recorded'
+    )
+
+
+def _retreat_budget_detail(
+    before: int | None,
+    total: int,
+    taps: int,
+    scrolls: int,
+    retreats: int,
+    round_timeout: float,
+) -> str:
+    """Name the product-page cap that ended a round with no counter advance."""
+    return (
+        f'retreat_budget: stopped after {retreats} product page(s) without a counter advance '
+        f'(cap {MAX_RETREATS_PER_ROUND} product pages, {round_timeout:g}s round bound); '
+        f'the page tap counter read {_counter_read_text(before, total)} after {taps} tap(s) and '
+        f'{scrolls} scroll(s) (the roster row counts rounds, not page taps); no completion was recorded'
+    )
 
 
 def _read_counter_after_dwell(
@@ -2971,6 +3114,8 @@ def _is_product_title(box: TextBox) -> bool:
     if _PRICE.search(text):
         return False
     normalized = normalize(text)
+    if normalized in _NON_PRODUCT_EXACT:
+        return False
     return not any(part in normalized for part in _NON_PRODUCT_PARTS)
 
 
@@ -3148,8 +3293,32 @@ def _rule_path(records: Sequence[RoundRecord]) -> str:
     return RULE_PATH_RESET if any(record.rule_path == RULE_PATH_RESET for record in records) else RULE_PATH_REUSE
 
 
+def _failure_detail(record: RoundRecord, badge: ProgressBadge | None) -> str:
+    """Name the unit the failed round measured and the roster's different unit.
+
+    The page pill counts products in the current round (``N/3``), while the
+    roster row counts completed rounds (``N/2``). A failure sentence that only
+    quoted the page counter looked like the roster disagreed with itself (#218).
+    """
+    roster = 'unreadable' if badge is None else badge.text
+    return (
+        f'{record.detail}; the round was measured by the page tap counter '
+        f'{record.counter_change} (products in the current round), while the roster row '
+        f'{roster} counts rounds'
+    )
+
+
 def _failure_verification(record: RoundRecord) -> str:
+    """Name the fact that ended a round, preferring its structured failure."""
+    if record.failure is not None:
+        return record.failure
     detail = record.detail.lower()
+    if 'grid_exhausted' in detail:
+        return 'grid_exhausted'
+    if 'retreat_budget' in detail:
+        return 'retreat_budget'
+    if 'round_budget' in detail:
+        return 'round_budget'
     if 'progress_unchanged' in detail:
         return 'progress_unchanged'
     if 'no tile was opened' in detail:
@@ -3163,7 +3332,7 @@ def _failure_verification(record: RoundRecord) -> str:
     if 'interstitial' in detail:
         return 'redeem_interstitial'
     if 'no unopened product tile' in detail:
-        return 'counter_stalled'
+        return 'grid_exhausted'
     return 'counter_stalled'
 
 

@@ -46,7 +46,7 @@ import re
 import time
 import unicodedata
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 
 from aliexpress_coins.control.controller import LOGGER_NAME, Controller, TapRecord
@@ -111,8 +111,15 @@ from aliexpress_coins.tasks.surface import (
     has_task_rows,
     is_boost_page,
     is_coin_page,
+    is_coin_store,
     is_empty_boost,
+    is_event_page,
+    is_home_feed,
     is_non_app_surface,
+    is_recently_viewed_list,
+    is_search_landing,
+    is_search_results,
+    is_surprise_grid,
     is_task_surface,
 )
 
@@ -122,6 +129,7 @@ __all__ = [
     'MAX_PRESSES',
     'PAGE_DID_NOT_LOAD',
     'REDEEM_INTERSTITIAL',
+    'SURFACE_LOST_FRAMES',
     'TIMER_CHIP_BOTTOM_FRACTION',
     'TIMER_CHIP_RIGHT_FRACTION',
     'TIMER_CHIP_TOP_FRACTION',
@@ -172,6 +180,14 @@ DEFAULT_RETURN_INTERVAL = 0.5
 
 DEFAULT_RETURN_ATTEMPTS = 2
 """The bounded number of shortcut re-entries spent trying to reach the coin page."""
+
+SURFACE_LOST_FRAMES = 3
+"""How many consecutive polls may leave the task surface before the task fails.
+
+One foreign frame can be a popup, a repaint or a transition. Three consecutive
+frames without the destination header/chip is a replaced page, so the wait stops
+there instead of polling its timer chip to the catalogue bound (#218).
+"""
 
 TIMER_CHIP_RIGHT_FRACTION = 0.72
 """The left edge of the right-hand band that may hold the timer chip.
@@ -251,6 +267,8 @@ class ChipStatus(StrEnum):
     TIMED_OUT = 'timed_out'
     NOT_WAITED = 'not_waited'
     NOT_ARRIVED = 'not_arrived'
+    SURFACE_LOST = 'surface_lost'
+    """The task destination was replaced by a foreign page before the wait ended."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -313,6 +331,9 @@ class ChipWait:
     ended_by: CountdownEnding | None = None
     verified: bool = False
     detail: str = ''
+    frame: Snapshot | None = field(default=None, compare=False, repr=False)
+    missed_surfaces: int = 0
+    """The frame that ended a surface-lost poll, kept for the failure report."""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, 'observations', tuple(self.observations))
@@ -340,6 +361,7 @@ class ChipWait:
             'bound': self.bound,
             'initial': None if self.initial is None else self.initial.as_dict(),
             'final': None if self.final is None else self.final.as_dict(),
+            'missed_surfaces': self.missed_surfaces,
             'observations': [item.as_dict() for item in self.observations],
         }
 
@@ -641,6 +663,8 @@ def wait_for_timer_chip(
     interval: float = DEFAULT_CHIP_INTERVAL,
     initial: Snapshot | None = None,
     is_destination: Callable[[Snapshot], bool] | None = None,
+    surface: Callable[[Snapshot], bool] | None = None,
+    surface_lost_after: int = SURFACE_LOST_FRAMES,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
 ) -> ChipWait:
@@ -655,6 +679,12 @@ def wait_for_timer_chip(
     ``is_destination`` lets the caller stop before a chip could exist (the tap
     never left the task list).
 
+    ``surface`` adds the #218 check: every poll proves the task destination is
+    still the page on screen. ``surface_lost_after`` consecutive foreign frames
+    end the wait as ``surface_lost`` (carrying the frame that proved it), so a
+    replaced page is never polled to the chip deadline and a foreign ``Ns``
+    product badge cannot be read as the dwell.
+
     The wait is ended by a *read*, not by a sleep: every iteration captures,
     classifies the chip and only then sleeps at most ``interval``.
     """
@@ -662,8 +692,21 @@ def wait_for_timer_chip(
         raise ValueError(f'timeout must not be negative, got {timeout!r}')
     if interval <= 0:
         raise ValueError(f'interval must be positive, got {interval!r}')
+    if surface_lost_after < 1:
+        raise ValueError(f'surface_lost_after must be positive, got {surface_lost_after!r}')
     if timeout == 0:
         return ChipWait(status=ChipStatus.NOT_WAITED, bound=0.0)
+    if surface is not None:
+        return _wait_for_chip_on_surface(
+            capture,
+            timeout=timeout,
+            interval=interval,
+            frame=initial if initial is not None else _capture(capture),
+            surface=surface,
+            surface_lost_after=surface_lost_after,
+            clock=clock,
+            sleep=sleep,
+        )
 
     frame = initial if initial is not None else _capture(capture)
     read_frame: Callable[[Snapshot], CountdownReading | None] = _read_chip
@@ -721,6 +764,118 @@ def wait_for_timer_chip(
         ended_by=wait.ended_by,
         verified=wait.verified,
         detail=wait.detail,
+    )
+
+
+def _wait_for_chip_on_surface(
+    capture: CaptureSource,
+    *,
+    timeout: float,
+    interval: float,
+    frame: Snapshot,
+    surface: Callable[[Snapshot], bool],
+    surface_lost_after: int,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+) -> ChipWait:
+    """Wait for the dwell chip only while the task destination is still there.
+
+    A running chip is read only on a frame that still proves the destination.
+    When the page is replaced the poll counts consecutive foreign frames and
+    stops at the bound with :attr:`ChipStatus.SURFACE_LOST`, keeping the frame so
+    the caller can name what was on screen (#218).
+    """
+    started = clock()
+    deadline = started + timeout
+    budget = max(1, int(timeout / interval) + 2)
+    observations: list[ChipObservation] = []
+    misses = 0
+    seen_positive = False
+    attempts = 0
+
+    while True:
+        now = clock()
+        attempts += 1
+        on_surface = surface(frame)
+        misses = 0 if on_surface else misses + 1
+        reading = _read_chip(frame) if on_surface else None
+        report_reading = None if reading is None else _chip_from_countdown(reading)
+        observations.append(ChipObservation(elapsed=max(0.0, now - started), reading=report_reading))
+
+        if on_surface and reading is not None and reading.running:
+            seen_positive = True
+
+        if misses >= surface_lost_after:
+            return _surface_wait_result(
+                ChipStatus.SURFACE_LOST,
+                observations,
+                timeout=timeout,
+                detail=(
+                    f'the task destination was replaced by a foreign surface for '
+                    f'{misses} consecutive frame(s) before the dwell chip cleared'
+                ),
+                frame=frame,
+                misses=misses,
+            )
+
+        if on_surface and reading is not None and reading.clear:
+            return _surface_wait_result(
+                ChipStatus.CLEARED if seen_positive else ChipStatus.ALREADY_CLEAR,
+                observations,
+                timeout=timeout,
+                detail='the countdown chip already showed its cleared state',
+                frame=frame,
+            )
+        if on_surface and seen_positive and reading is None:
+            return _surface_wait_result(
+                ChipStatus.CLEARED,
+                observations,
+                timeout=timeout,
+                detail='the countdown chip disappeared from the task surface',
+                frame=frame,
+            )
+        if on_surface and not seen_positive and reading is None:
+            return _surface_wait_result(
+                ChipStatus.ABSENT,
+                observations,
+                timeout=timeout,
+                detail='no countdown chip was visible on the task surface',
+                frame=frame,
+            )
+
+        now = clock()
+        if attempts >= budget or now >= deadline:
+            return _surface_wait_result(
+                ChipStatus.TIMED_OUT,
+                observations,
+                timeout=timeout,
+                detail='the deadline was reached before the countdown cleared',
+                frame=frame,
+            )
+        sleep(min(interval, max(0.0, deadline - now)))
+        frame = _capture(capture)
+
+
+def _surface_wait_result(
+    status: ChipStatus,
+    observations: Sequence[ChipObservation],
+    *,
+    timeout: float,
+    detail: str,
+    frame: Snapshot,
+    misses: int = 0,
+) -> ChipWait:
+    """Build the report shape for the surface-aware chip poll."""
+    return ChipWait(
+        status=status,
+        observations=tuple(observations),
+        elapsed=max(0.0, observations[-1].elapsed if observations else 0.0),
+        bound=timeout,
+        initial=observations[0].reading if observations else None,
+        final=observations[-1].reading if observations else None,
+        detail=detail,
+        frame=frame,
+        missed_surfaces=misses,
     )
 
 
@@ -846,11 +1001,76 @@ def progress_unchanged_detail(
 
 def _surface_name(snapshot: Snapshot) -> str:
     """Name the task surface a verification frame showed, for a failure detail."""
+    if is_home_feed(snapshot):
+        return 'home feed'
     if is_boost_page(snapshot):
         return 'boost list'
     if _is_coin_page(snapshot):
         return 'coin page'
+    if is_coin_store(snapshot):
+        return 'coin store'
+    if is_recently_viewed_list(snapshot):
+        return 'Recently viewed list'
+    if is_event_page(snapshot):
+        return 'event landing'
     return 'current surface'
+
+
+def _expected_surface_name(spec: AllowedTaskSpec) -> str:
+    """Name the destination the task wait is supposed to stay on."""
+    if spec.key == 'recently_viewed':
+        return "the 'Recently viewed' list ('Recently viewed' + 'Stack Coins, Save More!')"
+    if spec.key == 'sponsored_items':
+        return "the coin store ('Use coins for discounts')"
+    if spec.key == 'shopping_credits_checkin':
+        return 'the invite-only event landing'
+    return f'the {spec.key!r} destination page'
+
+
+def _is_foreign_browse_surface(snapshot: Snapshot) -> bool:
+    """Whether a frame is a known app page a browse destination can never be.
+
+    The landing check is deliberately positive for the surfaces this project can
+    name. An uncatalogued shopping destination stays acceptable; the measured
+    home feed, coin page, boost list and other task surfaces do not (#218).
+    """
+    return (
+        is_home_feed(snapshot)
+        or is_boost_page(snapshot)
+        or is_coin_page(snapshot)
+        or is_surprise_grid(snapshot)
+        or is_search_landing(snapshot)
+        or is_search_results(snapshot)
+        or is_non_app_surface(snapshot)
+    )
+
+
+def _destination_surface() -> Callable[[Snapshot], bool]:
+    """Build the per-poll predicate that proves the browse destination remains.
+
+    The predicate is deliberately conservative: only a positively named foreign
+    app surface (home feed, coin page, boost list, another task page) fails it.
+    An uncatalogued shopping destination, or a destination temporarily covered by
+    a popup, stays acceptable; the chip read still decides whether the dwell is
+    running or finished (#218).
+    """
+
+    def on_destination(snapshot: Snapshot) -> bool:
+        return not _is_foreign_browse_surface(snapshot)
+
+    return on_destination
+
+
+def _surface_lost_detail(title: str, expected: str, snapshot: Snapshot, misses: int) -> str:
+    """Name the expected destination and the foreign frame that replaced it."""
+    labels = tuple(
+        box.text.strip() for box in snapshot.boxes if box.score >= DEFAULT_MIN_OCR_SCORE and box.text.strip()
+    )
+    read = ', '.join(repr(label) for label in labels[:6]) or 'no readable labels'
+    return (
+        f'surface_lost: expected {expected} for {title!r}; saw the {_surface_name(snapshot)} '
+        f'(labels={read}) for {misses} consecutive frame(s); no completion was recorded'
+    )
 
 
 def row_not_found_detail(title: str, snapshot: Snapshot) -> str:
@@ -1384,6 +1604,8 @@ def run_browse_task(
                 timeout=max(0.0, spec.wait_seconds),
                 interval=chip_interval,
                 initial=arrival.snapshot,
+                surface=_destination_surface(),
+                surface_lost_after=SURFACE_LOST_FRAMES,
                 clock=clock,
                 sleep=sleep,
             )
@@ -1426,7 +1648,7 @@ def run_browse_task(
                         ),
                     )
 
-            if stop is None and not arrival.left_app:
+            if stop is None and not arrival.left_app and chip_wait.status is not ChipStatus.SURFACE_LOST:
                 sweep, stop = _sweep(
                     controller,
                     capture,
@@ -1441,7 +1663,7 @@ def run_browse_task(
                     dismissals.append(sweep)
                 current = sweep.frames[-1].snapshot if sweep is not None and sweep.frames else _capture(capture)
 
-            if stop is None and not arrival.left_app:
+            if stop is None and not arrival.left_app and chip_wait.status is not ChipStatus.SURFACE_LOST:
                 control = find_collect_control(current)
                 if control is not None:
                     collect_tap = controller.tap_box(
@@ -1510,6 +1732,44 @@ def run_browse_task(
                 wait_seconds=spec.wait_seconds,
                 progress_before=progress_before,
                 before=before_evidence,
+                presses=presses,
+                taps=taps,
+                collect=collect_tap,
+                chip=chip_wait,
+                arrival=arrival,
+                return_state=return_state,
+                dismissals=dismissals,
+                stop=stop,
+                logger=log,
+            )
+
+        if chip_wait.status is ChipStatus.SURFACE_LOST:
+            # The destination was replaced while the dwell was still running. A
+            # waiting executor must fail this task on the lost surface, not keep
+            # polling a foreign frame or claim the tap as completion (#218).
+            lost_frame = chip_wait.frame if chip_wait.frame is not None else current
+            return _result(
+                spec,
+                entry.title,
+                BrowseOutcome.FAILED,
+                verification='surface_lost',
+                detail=_surface_lost_detail(
+                    entry.title,
+                    _expected_surface_name(spec),
+                    lost_frame,
+                    chip_wait.missed_surfaces,
+                ),
+                limit=limit,
+                done_before=done_before,
+                done_after=state.count(spec.key),
+                wait_seconds=spec.wait_seconds,
+                progress_before=progress_before,
+                before=before_evidence,
+                after=_evidence(
+                    lost_frame,
+                    entry.title,
+                    subtitle_patterns=entry.card_patterns,
+                ),
                 presses=presses,
                 taps=taps,
                 collect=collect_tap,

@@ -196,6 +196,27 @@ word ``discounts`` alone is too common in a feed. The page is a browse
 destination with its own right-edge dwell chip, not an interstitial (#83).
 """
 
+RECENTLY_VIEWED_MARKER = 'Recently viewed'
+RECENTLY_VIEWED_SUBTITLE = 'Stack Coins, Save More!'
+"""The header pair of the list ``Browse recently viewed items`` opens (#116).
+
+The title alone is the header; the subtitle is stable copy on the measured
+destination, so both are required before a frame is called the task surface.
+That keeps an arbitrary product feed with a ``Recently viewed`` recommendation
+strip from being accepted as the list (#218).
+"""
+
+HOME_FEED_MARKERS = ('New Shoppers', 'Bundle deals', 'Free items', 'Cordless Phone')
+"""Headline copy on the app's own home/feed surface, measured on 2026-12-04/05.
+
+The feed is not a task destination. A browse task that drifts back to it has lost
+the page it was waiting on, even though the surface classifier cannot name the
+feed as a known page variant (#218).
+"""
+
+HOME_NAV_TABS = frozenset({'home', 'shop', 'cart', 'account'})
+"""Bottom-navigation labels that identify the app chrome on the home feed."""
+
 SIGN_IN_MARKERS = ('Sign in', 'Log in', 'Sign in / Sign up', 'Log in / Sign up')
 """The wording a signed-out app shows instead of the account nickname.
 
@@ -384,6 +405,52 @@ def is_event_page(snapshot: Snapshot) -> bool:
     ):
         return False
     return has_invite_event_markers(snapshot)
+
+
+def is_recently_viewed_list(snapshot: Snapshot) -> bool:
+    """Whether the frame is the ``Recently viewed`` task destination (#116/#218).
+
+    The list is identified by its own header and stable subtitle, and it is
+    explicitly not a coin/boost/product surface. A feed card or a recommendation
+    strip carrying the same words is not the destination: the measured list
+    paints both labels above its product column.
+    """
+    if (
+        is_boost_page(snapshot)
+        or is_coin_page(snapshot)
+        or is_coin_store(snapshot)
+        or is_product_detail(snapshot)
+        or contains_text(snapshot, REDEEM_MARKER)
+    ):
+        return False
+    return contains_text(snapshot, RECENTLY_VIEWED_MARKER) and contains_text(snapshot, RECENTLY_VIEWED_SUBTITLE)
+
+
+def is_home_feed(snapshot: Snapshot) -> bool:
+    """Whether the frame is the app's own home/feed page, not a task destination.
+
+    The 2026-12-04 home feed carried the fixed bottom navigation plus a
+    ``New Shoppers`` / ``Bundle deals`` / ``Free items`` feed. Those are not task
+    copy, and the same frame can paint an unrelated ``Ns`` product badge. This
+    positive name lets a task wait stop on the foreign surface instead of polling
+    its timer chip to the deadline (#218). A known task/app page keeps precedence
+    so a destination that merely carries a nav band is not misnamed.
+    """
+    if (
+        is_boost_page(snapshot)
+        or is_coin_page(snapshot)
+        or is_coin_store(snapshot)
+        or is_product_detail(snapshot)
+        or is_surprise_grid(snapshot)
+        or is_search_landing(snapshot)
+        or is_event_page(snapshot)
+        or contains_text(snapshot, REDEEM_MARKER)
+    ):
+        return False
+    labels = {normalize(box.text) for box in snapshot.boxes if box.score >= DEFAULT_MIN_OCR_SCORE and box.text.strip()}
+    if not labels >= HOME_NAV_TABS:
+        return False
+    return any(contains_text(snapshot, marker) for marker in HOME_FEED_MARKERS) or contains_text(snapshot, 'AliExpress')
 
 
 def is_non_app_surface(snapshot: Snapshot) -> bool:
@@ -723,9 +790,13 @@ __all__ = [
     'COIN_PAGE_SECTION',
     'COIN_STORE_MARKER',
     'EMPTY_BOOST_MARKER',
+    'HOME_FEED_MARKERS',
+    'HOME_NAV_TABS',
     'INLINE_SUMMARY_MARKER',
     'PRODUCT_DETAIL_ITEM',
     'PRODUCT_DETAIL_MARKERS',
+    'RECENTLY_VIEWED_MARKER',
+    'RECENTLY_VIEWED_SUBTITLE',
     'REDEEM_MARKER',
     'SEARCH_LANDING_MARKER',
     'SHORTCUT_DEEP_LINK',
@@ -751,10 +822,12 @@ __all__ = [
     'is_coin_store',
     'is_empty_boost',
     'is_event_page',
+    'is_home_feed',
     'is_inline_summary',
     'is_logged_out',
     'is_non_app_surface',
     'is_product_detail',
+    'is_recently_viewed_list',
     'is_search_landing',
     'is_search_results',
     'is_surprise_grid',
