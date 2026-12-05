@@ -589,6 +589,33 @@ def test_read_surprise_counter_requires_both_boxes_when_ocr_splits_the_slash() -
     assert read_surprise_counter(wrong_total) is None
 
 
+def test_read_surprise_counter_joins_the_restyled_digit_and_slash_boxes() -> None:
+    # 2026-12-05 restyle: OCR returns ``3`` and ``/3`` as separate lines in the
+    # pill crop. The joined read must still prove the completed round (#218).
+    restyled = _snapshot(
+        _box(SURPRISE_TITLE, 269, 196, 932, 276),
+        _box('Tap 3 items on this page to earn 5', 286, 329, 912, 387),
+        _box('3', 475, 486, 530, 546),
+        _box('/3', 521, 491, 578, 540),
+    )
+
+    assert read_surprise_counter(restyled) == CounterState(3, 3, restyled.boxes[2])
+
+
+def test_the_subtitle_continuation_is_not_a_product_tile() -> None:
+    frame = _snapshot(
+        _box(SURPRISE_TITLE, 269, 196, 932, 276),
+        _box('Tap 3 items on this page to earn 5', 286, 329, 912, 387),
+        _box('coins', 548, 386, 652, 429),
+        _box('OLEVS 6702 Women Watch', 90, 600, 490, 655),
+        _box('OLEVS 6747 Men Gold Watch', 690, 600, 1090, 655),
+    )
+
+    labels = [tile.label for tile in find_surprise_tiles(frame)]
+
+    assert labels == ['OLEVS 6702 Women Watch', 'OLEVS 6747 Men Gold Watch']
+
+
 def test_the_executor_does_not_read_a_counter_from_a_headerless_grid_crop() -> None:
     from aliexpress_coins.tasks.surprise import _read_grid_counter
 
@@ -2294,12 +2321,18 @@ def test_surprise_private_helpers_cover_the_bounded_paths() -> None:
         'the grid disappeared without the counter advancing; no completion was recorded': 'grid_disappeared',
         'BACK did not return to the grid; no completion was recorded': 'back_not_reached',
         'the reward interstitial appeared while returning from a product': 'redeem_interstitial',
-        'no unopened product tile was available and the grid could not be scrolled further': 'counter_stalled',
+        'no unopened product tile was available and the grid could not be scrolled further': 'grid_exhausted',
+        'grid_exhausted: no openable product tile remained': 'grid_exhausted',
+        'retreat_budget: stopped at the product-page cap': 'retreat_budget',
+        'round_budget: the 120s round budget was spent': 'round_budget',
         'the round counter reached its target but no tile was opened; no completion was recorded': 'tile_not_opened',
         'something else': 'counter_stalled',
     }
     for detail, expected in cases.items():
         assert _failure_verification(RoundRecord(1, 0, 0, 3, 0, RULE_PATH_REUSE, False, detail)) == expected
+
+    structured = RoundRecord(1, 0, 0, 3, 1, RULE_PATH_REUSE, False, 'anything', failure='grid_exhausted')
+    assert _failure_verification(structured) == 'grid_exhausted'
 
 
 def test_surprise_round_stall_detail_names_a_miss_and_keeps_its_own_fallback() -> None:
@@ -2307,6 +2340,20 @@ def test_surprise_round_stall_detail_names_a_miss_and_keeps_its_own_fallback() -
 
     assert _round_stall_detail(None, 3, 'the grid showed no tile') == 'the grid showed no tile'
     assert _round_stall_detail((1, 0), 3, 'unused') == 'progress_unchanged: expected 1/3, saw 0/3'
+
+
+def test_surprise_bounded_failure_details_do_not_contradict_their_evidence() -> None:
+    from aliexpress_coins.tasks.surprise import _grid_exhausted_detail, _retreat_budget_detail
+
+    exhausted = _grid_exhausted_detail(_grid_frame(2), 2, 3, 1, 4, dangerous_skips=2)
+    assert 'no openable product tile remained' in exhausted
+    assert '2 tile(s) skipped because their photo carried a purchase caption' in exhausted
+    assert 'page tap counter read 2/3' in exhausted
+
+    retreat = _retreat_budget_detail(2, 3, 5, 0, 5, 120.0)
+    assert 'retreat cap before the round completed' in retreat
+    assert 'without a counter advance' not in retreat
+    assert 'page tap counter read 2/3' in retreat
 
 
 def test_surprise_without_boost_sheet_returns_the_corpus_when_no_family_matches(
@@ -2503,9 +2550,13 @@ def test_a_counter_that_stops_short_fails_with_expected_and_observed_detail(
     )
 
     assert result.outcome is SurpriseOutcome.FAILED
-    assert result.verification == 'progress_unchanged'
+    # The counter advanced to 2/3 but the grid then had no unopened tile. The
+    # fact that decided the round is the exhausted grid, not a stalled counter.
+    assert result.verification == 'grid_exhausted'
     assert result.round_records[0].taps == 1
-    assert 'progress_unchanged: expected 3/3, saw 2/3' in result.detail
+    assert 'grid_exhausted' in result.detail
+    assert 'page tap counter read 2/3' in result.detail
+    assert 'counts rounds' in result.detail
     assert clock.value >= 2.0
 
 
@@ -3034,13 +3085,63 @@ def _many_tile_grid() -> Snapshot:
 
 
 @pytest.mark.slow
-def test_run_surprise_task_stops_at_the_round_tap_budget(
+def test_run_surprise_task_stops_at_the_round_retreat_budget(
     catalogue: TaskCatalogue,
     corpus: PopupCorpus,
     tmp_path: Path,
 ) -> None:
-    from aliexpress_coins.tasks.surprise import MAX_TAPS_PER_ROUND
+    from aliexpress_coins.tasks.surprise import MAX_RETREATS_PER_ROUND
 
+    def on_tap(screen: str, label: str | None, _count: int) -> str | None:
+        if screen == 'grid' and label is not None and label.startswith('Product'):
+            return 'detail'
+        return None
+
+    def on_key(screen: str, key: str, _count: int) -> str | None:
+        if screen == 'detail' and key == 'KEYCODE_BACK':
+            return 'grid'
+        return None
+
+    world = _World(
+        series={
+            'boost': (_boost_frame(progress='1/2'),),
+            'grid': (_many_tile_grid(),),
+            'detail': (_detail_frame(),),
+            'coins': (_coins_frame(),),
+        },
+        transitions={('boost', 'GO'): 'grid'},
+        on_tap=on_tap,
+        on_key=on_key,
+    )
+
+    result = _run(
+        world,
+        catalogue,
+        corpus,
+        _state(tmp_path),
+        max_rounds=1,
+        arrival_timeout=0.2,
+        scroll=lambda _frame: True,
+        round_timeout=1000.0,
+    )
+
+    assert result.outcome is SurpriseOutcome.FAILED
+    assert result.verification == 'retreat_budget'
+    assert result.rounds == 0
+    assert result.recorded is False
+    assert result.round_records[0].taps == MAX_RETREATS_PER_ROUND
+    assert result.round_records[0].retreats == MAX_RETREATS_PER_ROUND
+    assert f'{MAX_RETREATS_PER_ROUND}-product-page retreat cap' in result.detail
+    assert '1000s round bound' in result.detail
+    assert 'counts rounds' in result.detail
+
+
+@pytest.mark.slow
+def test_a_grid_that_never_yields_a_new_tile_stops_at_the_round_time_bound(
+    catalogue: TaskCatalogue,
+    corpus: PopupCorpus,
+    tmp_path: Path,
+) -> None:
     world = _World(
         series={
             'boost': (_boost_frame(progress='1/2'),),
@@ -3058,14 +3159,16 @@ def test_run_surprise_task_stops_at_the_round_tap_budget(
         max_rounds=1,
         arrival_timeout=0.2,
         scroll=lambda _frame: True,
+        round_timeout=5.0,
     )
 
     assert result.outcome is SurpriseOutcome.FAILED
-    assert result.verification == 'progress_unchanged'
+    assert result.verification == 'round_budget'
     assert result.rounds == 0
     assert result.recorded is False
-    assert result.round_records[0].taps == MAX_TAPS_PER_ROUND
-    assert 'progress_unchanged: expected 1/3, saw 0/3' in result.detail
+    assert '5s round budget' in result.detail
+    assert 'counts rounds' in result.detail
+    assert result.round_records[0].taps < 12
 
 
 def test_run_surprise_task_fails_when_back_returns_to_the_wrong_page(

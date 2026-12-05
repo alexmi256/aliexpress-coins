@@ -337,23 +337,30 @@ stateDiagram-v2
 
 `browse_wait` with `wait_seconds: 15` and `max_per_run: 6` (`specs/tasks.yaml:89-100`). The timer
 chip is the contract, not a fixed sleep: the executor polls the right-edge chip and proceeds when
-the digits disappear (`tasks/browse.py:1-35`, `1369-1403`). A round completes only when the row
-badge advances or the row disappears from a trusted populated list (`tasks/browse.py:1625-1716`).
+the digits disappear (`tasks/browse.py:1-35`, `659-767`). Every poll also re-confirms the task
+destination. Three consecutive frames on a positively named foreign surface (the home feed, coin
+page, boost list or another task page) end the wait with `surface_lost` and keep the frame that
+proved it (`tasks/browse.py:770-875`, `1030-1060`); the executor still returns through the shortcut
+route, so the run is not aborted (`tasks/browse.py:1746-1778`). A round completes only when the row
+badge advances or the row disappears from a trusted populated list (`tasks/browse.py:1885-1976`,
+`2571-2668`).
 
 ```mermaid
 stateDiagram-v2
-    state "Daily limit checked before capture (browse.py:1077-1088)" as Idle
-    state "Settle surface + resolve current row (browse.py:1107-1274)" as Find
-    state "Tap GO, re-check up to MAX_PRESSES (browse.py:1287-1368)" as Open
-    state "Wait for destination (browse.py:1342-1367)" as Arrival
-    state "Wait timer chip until digits disappear (browse.py:1369-1403)" as Chip
-    state "Optional Collect/Claim control (browse.py:1444-1465)" as Collect
-    state "Return via shortcut route (browse.py:1483-1523)" as Return
-    state "Verify badge advanced or row gone (browse.py:1625-1689)" as Verify
-    state "Completed this round; repeatable if below 6 (browse.py:1690-1716)" as Done
-    state "Skipped: daily_limit / row_vanished / row_complete; no action billed (browse.py:1077-1088, 1256-1274)" as Skipped
-    state "Failed: progress_unchanged / chip_not_cleared / return_failed / foreground_lost (browse.py:1500-1523, 1563-1599, 1718-1741)" as Failed
-    state "Surface incomplete: page never rendered, no attempt billed (browse.py:1524-1561)" as Incomplete
+    state "Daily limit checked before capture (browse.py:1297-1306)" as Idle
+    state "Settle surface + resolve current row (browse.py:1325-1492)" as Find
+    state "Tap GO, re-check up to MAX_PRESSES (browse.py:1505-1586)" as Open
+    state "Wait for destination (browse.py:1560-1585)" as Arrival
+    state "Wait timer chip until digits disappear (browse.py:1602-1621)" as Chip
+    state "Each chip poll re-proves the task destination (browse.py:770-875)" as Surface
+    state "Surface lost: 3 foreign frames; expected and observed named (browse.py:1746-1778, 1064-1084)" as Lost
+    state "Optional Collect/Claim control (browse.py:1666-1693)" as Collect
+    state "Return via shortcut route (browse.py:1705-1744)" as Return
+    state "Verify badge advanced or row gone (browse.py:1885-1976)" as Verify
+    state "Completed this round; repeatable if below 6 (browse.py:1950-1976)" as Done
+    state "Skipped: daily_limit / row_vanished / row_complete; no action billed (browse.py:1297-1306, 1476-1493)" as Skipped
+    state "Failed: surface_lost / progress_unchanged / chip_not_cleared / return_failed / foreground_lost (browse.py:1746-1778, 1823-1858, 1938-1947, 2485-2500, 2620-2647)" as Failed
+    state "Surface incomplete: page never rendered, no attempt billed (browse.py:1784-1821)" as Incomplete
     [*] --> Idle
     Idle --> Skipped : daily_limit
     Idle --> Find : under limit
@@ -362,9 +369,13 @@ stateDiagram-v2
     Open --> Arrival : GO accepted
     Arrival --> Chip : destination arrived
     Arrival --> Failed : task_surface_unavailable / foreground loss
+    Chip --> Surface : every poll
+    Surface --> Chip : destination still present
+    Surface --> Lost : foreign surface for 3 consecutive frames
     Chip --> Collect : chip cleared and Collect present
     Chip --> Return : chip cleared, no Collect
     Chip --> Return : chip absent/timed out; verification decides
+    Lost --> Return : measured route, task failed
     Collect --> Return : collect tapped
     Return --> Failed : return_failed
     Return --> Verify : coins page proved
@@ -386,26 +397,43 @@ machine with `max_per_run: 3` (`specs/tasks.yaml:140-161`). `learn_to_save` is a
 ### 2.4 `surprise_items` (distinct products, rounds)
 
 Two rounds, three distinct products per round; BACK from the detail page is the scoring event and
-the `N/3` counter is the only completion signal (`tasks/surprise.py:1-40`, `909-955`). A tile that
-does not move the counter is inert; a lost grid is re-entered through the shortcut/boost route,
-bounded (`tasks/surprise.py:1479-2070`, `2078-2156`).
+the `N/3` page counter is the only completion signal (`tasks/surprise.py:1-40`, `954-1011`). The
+roster row is a different unit: it counts completed rounds (`0/2`), and a failure sentence names
+which counter it measured (`tasks/surprise.py:3311-3323`). A tile that does not move the counter is
+inert; a lost grid is re-entered through the shortcut/boost route, bounded
+(`tasks/surprise.py:1528-2126`, `2168-2246`). The 2026-12-05 restyle prints the pill as separate
+`3` and `/3` OCR boxes, so the reader joins the crop's boxes before matching
+(`tasks/surprise.py:866-890`); the wrapped subtitle's `coins` continuation is not a product tile
+(`tasks/surprise.py:298-307`, `3123-3134`).
+
+A round that cannot progress now ends cheaply and names the fact that decided it:
+
+- `grid_exhausted` — no openable tile remained after the bounded scrolls, with the tile, scroll and
+  page-counter evidence in the sentence (`tasks/surprise.py:1822-1823`, `2516-2543`).
+- `retreat_budget` — `MAX_RETREATS_PER_ROUND` product pages opened before the round completed
+  (`tasks/surprise.py:230-237`, `1688-1697`, `2562-2572`).
+- `round_budget` — the round's wall-clock bound was spent while it was still finding fresh tiles
+  (`tasks/surprise.py:201-207`, `1683-1686`, `2547-2559`).
 
 ```mermaid
 stateDiagram-v2
-    state "Daily limit checked before capture (surprise.py:961-972)" as Idle
-    state "Capture, settle surface, resolve row (surprise.py:999-1093)" as Settle
-    state "Tap row GO, wait for grid (surprise.py:1108-1181)" as Open
-    state "Read N/3 counter (surprise.py:1182-1207)" as Counter
-    state "Round: pick an unopened distinct tile (surprise.py:1479-2070)" as Round
-    state "Product detail: leave purchase controls untouched (surprise.py:1579-2070)" as Detail
-    state "BACK; counter must advance (surprise.py:1592-2068)" as Back
-    state "3/3: Mission Completed overlay / Next round (surprise.py:1253-1324)" as Mission
-    state "Return via shortcut route (surprise.py:1326-1341)" as Return
-    state "Recheck row badge; counter is primary proof (surprise.py:1364-1406)" as Verify
-    state "Completed: counter_complete (surprise.py:1408-1432)" as Done
-    state "Skipped: daily_limit / row_vanished / row_complete; no action billed (surprise.py:961-972, 1070-1093)" as Skipped
-    state "Failed exits: grid_not_arrived / counter_unreadable / next_round_not_arrived / progress_unchanged (surprise.py:1156-1207, 1294-1324, 1434-1453)" as Failed
-    state "Lost grid: re-enter shortcut/boost, bounded (surprise.py:2078-2156)" as Lost
+    state "Daily limit checked before capture (surprise.py:1017-1026)" as Idle
+    state "Capture, settle surface, resolve row (surprise.py:1054-1148)" as Settle
+    state "Tap row GO, wait for grid (surprise.py:1163-1236)" as Open
+    state "Read N/3 page counter (surprise.py:1237-1262)" as Counter
+    state "Round: pick an unopened distinct tile (surprise.py:1528-2126)" as Round
+    state "Product detail: leave purchase controls untouched (surprise.py:1637-2135)" as Detail
+    state "BACK; page counter must advance (surprise.py:1650-2133)" as Back
+    state "3/3: Mission Completed overlay / Next round (surprise.py:1308-1379)" as Mission
+    state "Return via shortcut route (surprise.py:1381-1396)" as Return
+    state "Recheck row badge; page counter is primary proof (surprise.py:1419-1461)" as Verify
+    state "Completed: counter_complete (surprise.py:1463-1487)" as Done
+    state "Grid exhausted: no openable tile after bounded scrolls (surprise.py:1822-1832)" as Exhausted
+    state "Retreat budget: too many product pages, round not complete (surprise.py:1688-1697)" as Retreats
+    state "Round budget: time bound spent while tiles kept appearing (surprise.py:1683-1686)" as Timeout
+    state "Skipped: daily_limit / row_vanished / row_complete; no action billed (surprise.py:1017-1026, 1125-1148)" as Skipped
+    state "Failed exits: grid_not_arrived / counter_unreadable / next_round_not_arrived / progress_unchanged (surprise.py:1211-1262, 1349-1379, 1489-1508)" as Failed
+    state "Lost grid: re-enter shortcut/boost, bounded (surprise.py:2170-2248)" as Lost
     [*] --> Idle
     Idle --> Skipped : daily_limit
     Idle --> Settle : under limit
@@ -417,7 +445,10 @@ stateDiagram-v2
     Counter --> Failed : counter_unreadable
     Round --> Detail : tile tapped
     Round --> Lost : grid/card surface lost
+    Round --> Exhausted : no unopened tile after scrolls
+    Round --> Timeout : round budget spent
     Detail --> Back : BACK
+    Detail --> Retreats : product-page cap, no credit
     Back --> Round : counter advanced, round not complete
     Back --> Mission : counter reached 3/3
     Back --> Failed : progress_unchanged
@@ -430,6 +461,9 @@ stateDiagram-v2
     Done --> Open : another round below max_per_run
     Done --> [*]
     Skipped --> [*] : row still claimable / already accounted for
+    Exhausted --> [*] : task_unverified / blacklist after attempts
+    Retreats --> [*] : task_unverified / blacklist after attempts
+    Timeout --> [*] : task_unverified / blacklist after attempts
     Failed --> [*] : task_unverified / blacklist after attempts
 ```
 
@@ -490,25 +524,33 @@ A three-round `browse_wait` with `wait_seconds: 15`, `repeatable: true`,
 `max_per_run: 3` (`specs/tasks.yaml:140-161`). It is the §2.3 machine, but its own
 row badge is the round counter: a completed round must advance `0/3 → 1/3 → 2/3`, and the
 final round may instead remove the row. A cleared 15 s chip whose badge did not advance is
-`progress_unchanged`, not a completion (#221).
+`progress_unchanged`, not a completion (#221). The §2.3 surface check also applies: a home feed or
+another known foreign page for three consecutive polls ends the round as `surface_lost` rather than
+waiting out the 15 s chip (`tasks/browse.py:770-875`, `1746-1778`).
 
 ```mermaid
 stateDiagram-v2
-    state "Daily limit checked (browse.py:1077-1088)" as Idle
-    state "Resolve row, tap GO (browse.py:1107-1368)" as Open
-    state "Wait 15 s chip; optional Collect (browse.py:1369-1465)" as Chip
-    state "Return via shortcut (browse.py:1483-1523)" as Return
-    state "Verify badge advanced or row gone (browse.py:1625-1689)" as Verify
-    state "One re-entry when the first read is unchanged (browse.py:2225-2248)" as Refresh
-    state "Completed this round: badge advanced / row_gone / row_claimed (browse.py:1690-1716)" as Done
-    state "Skipped: daily_limit / row_vanished / row_complete; no action billed (browse.py:1077-1088, 1256-1274)" as Skipped
-    state "Failed: progress_unchanged / no_change / return_failed (browse.py:1500-1523, 1718-1741)" as Failed
+    state "Daily limit checked (browse.py:1297-1306)" as Idle
+    state "Resolve row, tap GO (browse.py:1325-1586)" as Open
+    state "Wait 15 s chip; optional Collect (browse.py:1602-1693)" as Chip
+    state "Each chip poll re-proves the task destination (browse.py:770-875)" as Surface
+    state "Surface lost: 3 foreign frames; expected and observed named (browse.py:1746-1778)" as Lost
+    state "Return via shortcut (browse.py:1705-1744)" as Return
+    state "Verify badge advanced or row gone (browse.py:1885-1976)" as Verify
+    state "One re-entry when the first read is unchanged (browse.py:2485-2500)" as Refresh
+    state "Completed this round: badge advanced / row_gone / row_claimed (browse.py:1950-1976)" as Done
+    state "Skipped: daily_limit / row_vanished / row_complete; no action billed (browse.py:1297-1306, 1476-1493)" as Skipped
+    state "Failed: surface_lost / progress_unchanged / no_change / return_failed (browse.py:1746-1778, 2620-2647)" as Failed
     [*] --> Idle
     Idle --> Skipped : daily_limit
     Idle --> Open : under 3 rounds
     Open --> Skipped : row_vanished / row_complete
     Open --> Chip : destination arrived
+    Chip --> Surface : every poll
+    Surface --> Chip : destination still present
+    Surface --> Lost : foreign surface for 3 consecutive frames
     Chip --> Return : chip cleared or absent
+    Lost --> Return : measured route, task failed
     Return --> Verify : coins page proved
     Verify --> Done : badge advanced / row gone / row claimed
     Verify --> Refresh : unchanged on a trusted sheet
@@ -564,26 +606,34 @@ family is the largest single-task variance in the sample.
 
 A one-round `browse_wait` with `wait_seconds: 20`, but the decisive evidence is a **cleared dwell
 chip plus the row disappearing**; a missing row with an uncleared chip is rotation, not completion
-(`specs/tasks.yaml:183-204`, `tasks/browse.py:1676-1688`).
+(`specs/tasks.yaml:183-204`, `tasks/browse.py:1938-1947`). The destination is also re-proved on every
+chip poll: the recorded `Recently viewed` list (frame 007) followed by the home feed (frame 009) is
+`surface_lost`, not a wait to the 20 s bound (`tasks/browse.py:770-875`, `1030-1084`, `1746-1778`).
 
 ```mermaid
 stateDiagram-v2
-    state "Daily limit checked (browse.py:1077-1088)" as Idle
-    state "Resolve row, tap GO (browse.py:1107-1368)" as Open
-    state "Wait 20 s chip (browse.py:1369-1403)" as Chip
-    state "Return via shortcut (browse.py:1483-1523)" as Return
-    state "Verify row + chip state (browse.py:1625-1689)" as Verify
-    state "One re-entry when the first read is unchanged (browse.py:2225-2248)" as Refresh
-    state "Completed: row_gone and chip cleared (browse.py:1690-1716)" as Done
-    state "Skipped: daily_limit / row_vanished / row_complete; no action billed (browse.py:1077-1088, 1256-1274)" as Skipped
-    state "Chip not cleared: rotation, not completion (browse.py:1676-1688)" as Rotated
-    state "Failed: no_change / no_observation / return_failed (browse.py:1500-1523, 1718-1741)" as Failed
+    state "Daily limit checked (browse.py:1297-1306)" as Idle
+    state "Resolve row, tap GO (browse.py:1325-1586)" as Open
+    state "Wait 20 s chip (browse.py:1602-1621)" as Chip
+    state "Each poll proves the Recently viewed list (browse.py:770-875)" as Surface
+    state "Surface lost: home feed/foreign page for 3 frames (browse.py:1746-1778, 1064-1084)" as Lost
+    state "Return via shortcut (browse.py:1705-1744)" as Return
+    state "Verify row + chip state (browse.py:1885-1976)" as Verify
+    state "One re-entry when the first read is unchanged (browse.py:2485-2500)" as Refresh
+    state "Completed: row_gone and chip cleared (browse.py:1950-1976)" as Done
+    state "Skipped: daily_limit / row_vanished / row_complete; no action billed (browse.py:1297-1306, 1476-1493)" as Skipped
+    state "Chip not cleared: rotation, not completion (browse.py:1938-1947)" as Rotated
+    state "Failed: surface_lost / no_change / no_observation / return_failed (browse.py:1746-1778, 2620-2647)" as Failed
     [*] --> Idle
     Idle --> Skipped : daily_limit
     Idle --> Open : under limit
     Open --> Skipped : row_vanished / row_complete
     Open --> Chip : Recently viewed page
+    Chip --> Surface : every poll
+    Surface --> Chip : destination still present
+    Surface --> Lost : foreign surface for 3 consecutive frames
     Chip --> Return : chip cleared or absent
+    Lost --> Return : measured route, task failed
     Return --> Verify : coins page proved
     Verify --> Done : row gone and chip cleared
     Verify --> Rotated : row gone, chip not cleared

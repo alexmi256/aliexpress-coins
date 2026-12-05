@@ -72,6 +72,7 @@ ALLOWED: dict[tuple[str, int | float], _Allowed] = {
     ('tasks/shortcut.py', 20.0): _Allowed(1, 'home-shortcut and coin-page reload timeout in seconds'),
     ('tasks/shortcut.py', 700): _Allowed(1, 'settled shortcut-row search swipe duration in milliseconds, not pixels'),
     ('tasks/surprise.py', 20.0): _Allowed(1, 'navigation timeout in seconds'),
+    ('tasks/surprise.py', 120.0): _Allowed(1, 'per-round tile-walk timeout in seconds, not pixels (#218)'),
     ('tools/capture_frames.py', 35): _Allowed(1, 'manifest-only default SDK, not a pixel coordinate'),
     ('tools/capture_frames.py', 240): _Allowed(1, 'manifest-only default density, not a pixel coordinate'),
 }
