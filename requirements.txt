@@ -6,7 +6,7 @@
 # OCR. The RapidOCR wheel bundles the PP-OCRv6 small detection/recognition
 # models and the text-line orientation model, so neither the image build nor a
 # run downloads a model.
-rapidocr==3.10.0
+rapidocr==3.10.1
 onnxruntime==1.32.0
 
 # RapidOCR's resolved dependencies, pinned so the image is reproducible.
@@ -15,9 +15,9 @@ numpy==2.5.5
 Pillow==13.0.0
 pyclipper==1.4.0
 Shapely==2.2.0
-PyYAML==6.0.4
+PyYAML==6.0.5
 six==1.17.0
-tqdm==4.70.1
+tqdm==4.70.2
 omegaconf==2.4.0
 requests==2.34.2
 colorlog==6.12.0
@@ -41,11 +41,11 @@ tzlocal==5.4.5
 annotated-types==0.8.0
 certifi==2026.11.20
 charset-normalizer==3.5.3
-flatbuffers==25.12.19
-idna==3.20
+flatbuffers==26.12.11
+idna==3.22
 packaging==26.4
-protobuf==7.36.2
+protobuf==7.37.0
 pydantic-core==2.50.5
 typing-extensions==4.16.0
 typing-inspection==0.4.5
-urllib3==2.8.0
+urllib3==2.8.1
